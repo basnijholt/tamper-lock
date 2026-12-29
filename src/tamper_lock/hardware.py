@@ -18,6 +18,7 @@ _ATTACHMENT_LABELS = {
 IOKIT = "/System/Library/Frameworks/IOKit.framework/IOKit"
 CORE_FOUNDATION = "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation"
 CORE_GRAPHICS = "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics"
+API_ERRORS = (OSError, AttributeError, ctypes.ArgumentError, RuntimeError, ValueError)
 
 
 @dataclass(frozen=True)

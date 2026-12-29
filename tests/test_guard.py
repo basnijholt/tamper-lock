@@ -17,6 +17,8 @@ from unittest.mock import Mock, call, patch
 from tamper_lock import cli, ddc, hardware, monitor
 from tamper_lock import guard as tamper_lock
 
+HOSTED_MACOS = sys.platform == "darwin" and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
+
 
 def setUpModule():
     scratch = tempfile.TemporaryDirectory()
@@ -30,6 +32,14 @@ def then_repeat(*values):
     return itertools.chain(values, itertools.repeat(values[-1]))
 
 
+def online_displays(*ids):
+    def read(_limit, entries, count):
+        entries[: len(ids)], count._obj.value = ids, len(ids)
+        return 0
+
+    return read
+
+
 def mock_hold_apis(api):
     def fill(value):
         def read(*args):
@@ -38,13 +48,9 @@ def mock_hold_apis(api):
 
         return read
 
-    def displays(_limit, entries, count):
-        entries[0], count._obj.value = 8, 1
-        return 0
-
     api.CFStringCreateWithCString.side_effect = itertools.cycle((1, 2))
     if api.CGGetOnlineDisplayList.side_effect is None:
-        api.CGGetOnlineDisplayList.side_effect = displays
+        api.CGGetOnlineDisplayList.side_effect = online_displays(8)
         api.CGDisplayIsBuiltin.return_value = True
     api.IOPMAssertionCreateWithName.side_effect = fill(42)
     api.IOPMAssertionCreateWithName.__name__ = "IOPMAssertionCreateWithName"
@@ -61,9 +67,7 @@ def mock_panel(test, api):
         api.ddc(op)
         if op == "standby":
             marker.write_bytes(b"\0")
-        return Mock(
-            **{"poll.side_effect": lambda: finish(op), "wait.side_effect": lambda **_: finish(op)}
-        )
+        return Mock(**{"poll.side_effect": lambda: finish(op)})
 
     def finish(op):
         result = api.ddc_result(op)
@@ -72,7 +76,7 @@ def mock_panel(test, api):
         return result
 
     api.ddc_result.side_effect = lambda op: int(op != "wake")
-    return test.enterContext(patch.object(tamper_lock, "launch_ddc", side_effect=launch))
+    test.enterContext(patch.object(tamper_lock, "launch_ddc", side_effect=launch))
 
 
 class PlistTests(unittest.TestCase):
@@ -341,9 +345,9 @@ class PhysicalIdleTests(unittest.TestCase):
         mock_panel(self, Mock())
 
     @staticmethod
-    def manual_sample(started):
-        sample = Mock(started=started, outdated=False, state=None)
-        sample.is_alive.return_value = True
+    def manual_sample(started, state=None):
+        sample = Mock(started=started, outdated=False, state=state)
+        sample.is_alive.return_value = state is None
         return sample
 
     def poll_at(self, now, completed=None, *, locked=False, allow_hold=True):
@@ -835,7 +839,6 @@ class PhysicalIdleTests(unittest.TestCase):
 
     def test_builtin_missing_from_one_display_list_is_dimmed_on_the_next_poll(self):
         api = self.hold_apis().return_value
-        mock_panel(self, api)
         online = api.CGGetOnlineDisplayList.side_effect
         api.CGGetOnlineDisplayList.side_effect = None
         api.CGGetOnlineDisplayList.return_value = -1
@@ -978,12 +981,7 @@ class PhysicalIdleTests(unittest.TestCase):
         api = self.dock_with_ddc()
         self.idle.lid.closed.return_value = False
 
-        def online(_limit, ids, count):
-            ids[:2], count._obj.value = [9, 8], 2
-            return 0
-
-        api.CGGetOnlineDisplayList.side_effect = online
-        api.CGMainDisplayID.return_value = 9
+        api.CGGetOnlineDisplayList.side_effect = online_displays(9, 8)
         api.CGDisplayIsBuiltin.side_effect = lambda entry: entry == 8
         return api
 
@@ -1180,11 +1178,7 @@ class PhysicalIdleTests(unittest.TestCase):
         api = self.dock_with_ddc()
         self.real_mock_lid(api)
 
-        def online(_limit, ids, count):
-            ids[:2], count._obj.value = [9, 10], 2
-            return 0
-
-        api.CGGetOnlineDisplayList.side_effect = online
+        api.CGGetOnlineDisplayList.side_effect = online_displays(9, 10)
         api.CGDisplayIsBuiltin.return_value = False
         self.poll_docked()
         self.assertNotIn(call("standby"), api.ddc.call_args_list)
@@ -1240,44 +1234,6 @@ class PhysicalIdleTests(unittest.TestCase):
 
 
 class DDCTests(unittest.TestCase):
-    def test_empty_start_is_quiet_and_marked_start_wakes_and_clears(self):
-        with (
-            tempfile.TemporaryDirectory() as scratch,
-            patch.object(ddc, "external_display_ids", return_value=frozenset({101})),
-            patch.object(ddc, "_ddc_panel", return_value=True) as panel,
-            patch.object(ddc.signal, "alarm"),
-        ):
-            marker, lock = Path(scratch) / "ddc.lock", Mock()
-
-            def launch(argv, *, pass_fds, **_kwargs):
-                ok = ddc._ddc_transfer(argv[-2], pass_fds[0])
-                return Mock(**{"poll.return_value": int(not ok)})
-
-            with (
-                patch.object(ddc, "_DDC_LOCK", marker),
-                patch.object(ddc, "is_console_user", return_value=True),
-                patch("subprocess.Popen", side_effect=launch) as spawn,
-            ):
-                hold = tamper_lock._DisplayHold(dry_run=False, lock=lock)
-                hold.poll_ddc(True)
-                spawn.assert_not_called()
-                marker.write_bytes(b"")
-                hold.poll_ddc(True)
-                spawn.assert_not_called()
-                marker.write_bytes(b"\0")
-                tamper_lock._DisplayHold(dry_run=True, lock=lock).poll_ddc(True)
-                spawn.assert_not_called()
-
-                def mark_locked():
-                    ddc.note_session_locked()
-
-                lock.side_effect = mark_locked
-                tamper_lock._DisplayHold(dry_run=False, lock=lock).poll_ddc(True)
-                spawn.assert_called_once()
-                lock.assert_called_once()
-                panel.assert_called_once_with("wake", 101)
-                self.assertEqual(marker.read_bytes(), b"")
-
     def test_ddc_reserves_the_bus_before_spawn_and_passes_only_that_lock(self):
         api = Mock()
         api.bus.__enter__ = Mock(return_value=9)
@@ -1291,22 +1247,18 @@ class DDCTests(unittest.TestCase):
         ):
             ddc.launch_ddc("standby")
             ddc.launch_ddc("wake")
-        calls = [c for c in api.mock_calls if c[0] in ("flock", "write", "launch")]
-        self.assertEqual([c[0] for c in calls], ["flock", "write", "launch", "flock", "launch"])
-        self.assertEqual(calls[0].args, (9, ddc.fcntl.LOCK_EX | ddc.fcntl.LOCK_NB))
-        self.assertEqual(calls[1], call.write(9, 1))
-        self.assertEqual(calls[2].kwargs["pass_fds"], (9,))
-        self.assertEqual(calls[3], calls[0])
-        self.assertEqual(calls[4].kwargs["pass_fds"], (9,))
-        self.assertFalse(calls[4].kwargs.get("start_new_session", False))
-        api.flock.side_effect = BlockingIOError
-        api.launch.reset_mock()
-        with (
-            patch.object(ddc, "_open_marker", return_value=api.bus),
-            patch.object(ddc.fcntl, "flock", api.flock),
-        ):
+            calls = [c for c in api.mock_calls if c[0] in ("flock", "write", "launch")]
+            self.assertEqual([c[0] for c in calls], ["flock", "write", "launch", "flock", "launch"])
+            self.assertEqual(calls[0].args, (9, ddc.fcntl.LOCK_EX | ddc.fcntl.LOCK_NB))
+            self.assertEqual(calls[1], call.write(9, 1))
+            self.assertEqual(calls[2].kwargs["pass_fds"], (9,))
+            self.assertEqual(calls[3], calls[0])
+            self.assertEqual(calls[4].kwargs["pass_fds"], (9,))
+            self.assertFalse(calls[4].kwargs.get("start_new_session", False))
+            api.flock.side_effect = BlockingIOError
+            api.launch.reset_mock()
             self.assertIsNone(ddc.launch_ddc("standby"))
-        api.launch.assert_not_called()
+            api.launch.assert_not_called()
 
     def test_probe_and_standby_retry_until_confirmed_but_never_on_another_input(self):
         api = Mock()
@@ -1326,7 +1278,6 @@ class DDCTests(unittest.TestCase):
             patch.object(ddc, "external_display_ids", return_value=frozenset({102})),
             patch.object(ddc, "is_console_user", return_value=True),
             patch.object(tamper_lock.ctypes, "CDLL", return_value=api),
-            patch.object(tamper_lock, "_video_wake_lock", return_value=False) as video,
             patch.object(ddc.signal, "alarm"),
             patch.object(tamper_lock.time, "sleep"),
         ):
@@ -1349,7 +1300,6 @@ class DDCTests(unittest.TestCase):
             api.IOAVServiceWriteI2C.reset_mock()
             self.assertFalse(ddc._ddc_transfer("standby", 0))
             api.IOAVServiceWriteI2C.assert_called_once()
-            video.assert_not_called()
 
     def test_ddc_helper_does_not_write_after_console_handoff_or_parent_exit(self):
         for pid, on_console in ((100, False), (1, True)):
@@ -1418,15 +1368,10 @@ class HIDTests(unittest.TestCase):
         self.api.IOConnectCallScalarMethod.__name__ = "IOConnectCallScalarMethod"
         self.api.CFBooleanGetValue.return_value = False
         self.api.CFGetTypeID.return_value = self.api.CFBooleanGetTypeID.return_value = 21
-        self.api.CGGetOnlineDisplayList.side_effect = self.online_displays
+        self.api.CGGetOnlineDisplayList.side_effect = online_displays(8)
         self.api.CGDisplayIsBuiltin.return_value = True
         mock_panel(self, self.api)
         self.enterContext(patch.object(tamper_lock.time, "sleep"))
-
-    @staticmethod
-    def online_displays(_limit, displays, count):
-        displays[0], count._obj.value = 8, 1
-        return 0
 
     def run_monitor(self, *, dry_run=False):
         monitor.run_physical_idle(
@@ -1668,10 +1613,7 @@ class HIDTests(unittest.TestCase):
 
         def touch():
             self.clock.return_value += 600
-            self.api.IOHIDElementGetUsagePage.return_value = 0x07
-            self.api.IOHIDValueGetIntegerValue.return_value = 1
-            callback = self.api.IOHIDManagerRegisterInputValueCallback.call_args.args[1]
-            callback(None, 0, None, 1)
+            self.emit(0x07)
             return 3
 
         with patch.object(hardware, "_is_desktop", return_value=True):
@@ -1763,9 +1705,7 @@ class HIDTests(unittest.TestCase):
 
         def completed(started):
             nonlocal pending
-            pending = PhysicalIdleTests.manual_sample(started)
-            pending.state = current
-            pending.is_alive.return_value = False
+            pending = PhysicalIdleTests.manual_sample(started, current)
             return pending
 
         current, pending = initial, None
@@ -2201,10 +2141,7 @@ class HIDTests(unittest.TestCase):
         mock_hold_apis(self.api)
 
         def completed_sample(started):
-            sample = PhysicalIdleTests.manual_sample(started)
-            sample.state = PhysicalIdleTests.open_on_ac
-            sample.is_alive.return_value = False
-            return sample
+            return PhysicalIdleTests.manual_sample(started, PhysicalIdleTests.open_on_ac)
 
         def tick(*_args):
             self.clock.return_value = max(1599, self.clock.return_value + 1)
@@ -2262,7 +2199,7 @@ class HIDTests(unittest.TestCase):
 
 
 @unittest.skipUnless(
-    sys.platform == "darwin" and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted",
+    HOSTED_MACOS,
     "changes power settings, so only on a disposable GitHub Mac",
 )
 class RealAPITests(unittest.TestCase):

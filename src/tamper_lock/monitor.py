@@ -11,8 +11,9 @@ from collections.abc import Callable, Generator
 from contextlib import ExitStack, contextmanager
 
 from . import hardware
-from .guard import HOLD_API_ERRORS, PhysicalIdle
+from .guard import PhysicalIdle
 from .hardware import (
+    API_ERRORS,
     CORE_FOUNDATION,
     CORE_GRAPHICS,
     IOKIT,
@@ -249,7 +250,7 @@ def run_physical_idle(
             cf = ctypes.CDLL(CORE_FOUNDATION)
             try:
                 idle.lid = LidControl(hid, cf, dry_run=idle.dry_run)
-            except HOLD_API_ERRORS as exc:
+            except API_ERRORS as exc:
                 logging.warning("Lid sleep control unavailable: %s", exc)
             run = None
             allow_hold = False
@@ -265,7 +266,7 @@ def run_physical_idle(
                 )
                 cleanup.enter_context(_watch_pointer_events(cf, current_loop, mode, on_input))
                 allow_hold = True
-            except HOLD_API_ERRORS as exc:
+            except API_ERRORS as exc:
                 logging.warning(
                     "Physical input monitoring incomplete (%s); no open or docked auto-lock hold",
                     exc,
@@ -287,7 +288,7 @@ def run_physical_idle(
                     if allow_hold and not stopping:
                         raise RuntimeError("HID run loop stopped")
                     run = None
-    except (*HOLD_API_ERRORS, subprocess.SubprocessError) as exc:
+    except (*API_ERRORS, subprocess.SubprocessError) as exc:
         logging.warning("Physical idle monitoring unavailable: %s", exc)
         return 1
     if stopping and managed:

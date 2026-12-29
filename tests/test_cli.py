@@ -14,6 +14,8 @@ from unittest.mock import patch
 
 from tamper_lock import cli, ddc, hardware, service
 
+_CLI_AGENT = {"TAMPER_LOCK_OWNER": "tamper-lock-cli-v1"}
+
 
 class CLITests(unittest.TestCase):
     def setUp(self):
@@ -66,7 +68,7 @@ class CLITests(unittest.TestCase):
     def invoke(self, *args):
         out = io.StringIO()
         with redirect_stdout(out), redirect_stderr(out):
-            code = cli.main(list(args))
+            code = cli.main(args)
         return code, out.getvalue()
 
     def test_run_shares_flags_with_installed_agent_and_keeps_python_spelling(self):
@@ -93,12 +95,8 @@ class CLITests(unittest.TestCase):
             ("install", "--battery-grace-seconds", "-1"),
             ("install", "--dry-run"),
         ):
-            with (
-                self.subTest(args=args),
-                redirect_stderr(io.StringIO()),
-                self.assertRaises(SystemExit) as exc,
-            ):
-                cli.main(list(args))
+            with self.subTest(args=args), self.assertRaises(SystemExit) as exc:
+                self.invoke(*args)
             self.assertEqual(exc.exception.code, 2)
         self.assertEqual(self.calls, [])
         self.guard.assert_not_called()
@@ -139,7 +137,7 @@ class CLITests(unittest.TestCase):
 
     def test_managed_pid_runs_but_foreground_and_second_live_loop_are_refused(self):
         self.job_path = str(self.foreign)
-        self.pid = 123
+        self.pid = os.getpid() + 1
         self.assertNotEqual(self.invoke("run")[0], 0)
         self.pid = os.getpid()
         self.assertEqual(self.invoke("run")[0], 0)
@@ -147,7 +145,7 @@ class CLITests(unittest.TestCase):
         self.job_path, self.pid = None, None
         self.assertEqual(self.invoke("install")[0], 0)
         self.pid = os.getpid()
-        with patch.dict(os.environ, {"TAMPER_LOCK_OWNER": "tamper-lock-cli-v1"}):
+        with patch.dict(os.environ, _CLI_AGENT):
             self.assertEqual(self.invoke("run")[0], 0)
         self.assertTrue(self.guard.call_args.kwargs["managed"])
         self.assertEqual(self.invoke("uninstall")[0], 0)
@@ -161,20 +159,15 @@ class CLITests(unittest.TestCase):
     def test_second_gui_user_waits_until_first_guards_cleanup_releases_machine_lock(self):
         second_home = self.home / "second-user"
         second_home.mkdir()
-        with service.live_guard():
-            self.console.side_effect = lambda: service.os.geteuid() == 502
-            with (
-                patch.object(Path, "home", return_value=second_home),
-                patch.object(service.os, "geteuid", return_value=502),
-            ):
-                code, output = self.invoke("run")
-                self.assertNotEqual(code, 0)
-                self.assertIn("holds the lock", output)
-                self.guard.assert_not_called()
         with (
             patch.object(Path, "home", return_value=second_home),
             patch.object(service.os, "geteuid", return_value=502),
         ):
+            with service.live_guard():
+                code, output = self.invoke("run")
+                self.assertNotEqual(code, 0)
+                self.assertIn("holds the lock", output)
+                self.guard.assert_not_called()
             self.assertEqual(self.invoke("run")[0], 0)
 
     def test_uninstall_rechecks_console_after_bootout_before_recovery(self):
@@ -205,7 +198,7 @@ class CLITests(unittest.TestCase):
 
     def test_inactive_cli_agent_exits_quietly_before_contending_for_guard(self):
         self.console.return_value = False
-        with patch.dict(os.environ, {"TAMPER_LOCK_OWNER": "tamper-lock-cli-v1"}):
+        with patch.dict(os.environ, _CLI_AGENT):
             self.assertEqual(self.invoke("run"), (0, ""))
         self.assertEqual(self.calls, [])
         self.guard.assert_not_called()
@@ -213,7 +206,7 @@ class CLITests(unittest.TestCase):
     def test_orphaned_cli_job_cannot_start_the_guard(self):
         for path in (None, str(self.plist)):
             self.job_path, self.pid = path, os.getpid()
-            with patch.dict(os.environ, {"TAMPER_LOCK_OWNER": "tamper-lock-cli-v1"}):
+            with patch.dict(os.environ, _CLI_AGENT):
                 self.assertNotEqual(self.invoke("run")[0], 0)
         self.guard.assert_not_called()
 
@@ -244,7 +237,7 @@ class CLITests(unittest.TestCase):
             return 0
 
         self.guard.side_effect = run
-        with patch.dict(os.environ, {"TAMPER_LOCK_OWNER": "tamper-lock-cli-v1"}):
+        with patch.dict(os.environ, _CLI_AGENT):
             self.assertEqual(self.invoke("run", "--dry-run"), (0, ""))
             lock = service._LIVE_LOCK
             lock.unlink()
@@ -301,7 +294,7 @@ class CLITests(unittest.TestCase):
     def test_uninstall_request_is_visible_to_running_cli_agent_until_bootout_finishes(self):
         self.assertEqual(self.invoke("install")[0], 0)
         self.pid = os.getpid()
-        with patch.dict(os.environ, {"TAMPER_LOCK_OWNER": "tamper-lock-cli-v1"}):
+        with patch.dict(os.environ, _CLI_AGENT):
             self.assertEqual(self.invoke("run")[0], 0)
             requested = self.guard.call_args.kwargs["uninstall_requested"]
             self.assertFalse(requested())
@@ -387,7 +380,6 @@ class CLITests(unittest.TestCase):
         self.recover.assert_not_called()
         self.bootout_error = False
         self.assertEqual(self.invoke("uninstall")[0], 0)
-        self.recover.assert_called_once()
         self.recover.assert_called_once_with()
         self.assertIsNone(self.job_path)
         self.assertFalse(self.plist.exists())

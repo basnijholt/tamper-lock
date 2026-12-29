@@ -59,20 +59,15 @@ def live_guard(*, wait: bool = False, read_only: bool = False) -> Generator[None
     # The sticky directory gives all users the same inode without granting write access
     # to someone else's file. Never unlink it, including during uninstall.
     flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
-    if read_only:
-        fd = os.open(_LIVE_LOCK, flags)
-    else:
-        try:
-            fd = os.open(_LIVE_LOCK, flags | os.O_CREAT | os.O_EXCL, 0o644)
-        except FileExistsError:
-            fd = os.open(_LIVE_LOCK, flags)
-        else:
-            try:
-                os.fchmod(fd, 0o644)  # Keep it readable across users even with umask 077.
-            except OSError:
-                os.close(fd)
-                raise
+    created = not read_only
     try:
+        fd = os.open(_LIVE_LOCK, flags | (os.O_CREAT | os.O_EXCL if created else 0), 0o644)
+    except FileExistsError:
+        created = False
+        fd = os.open(_LIVE_LOCK, flags)
+    try:
+        if created:
+            os.fchmod(fd, 0o644)  # Keep it readable across users even with umask 077.
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             raise ServiceError(f"Not a regular lock file: {_LIVE_LOCK}")
         deadline = time.monotonic() + (25 if wait else 0)
@@ -93,10 +88,9 @@ def live_guard(*, wait: bool = False, read_only: bool = False) -> Generator[None
 
 class Service:
     def __init__(self) -> None:
-        home = Path.home()
-        self.home = home
-        self.plist = home / "Library/LaunchAgents/tamper-lock.plist"
-        self.log = home / "Library/Logs/tamper-lock.log"
+        self.home = Path.home()
+        self.plist = self.home / "Library/LaunchAgents/tamper-lock.plist"
+        self.log = self.home / "Library/Logs/tamper-lock.log"
         self.domain = f"gui/{os.geteuid()}"
         self.target = f"{self.domain}/{_LABEL}"
 
@@ -118,14 +112,11 @@ class Service:
         raise ServiceError(f"Not managed by this CLI: {self.plist}")
 
     def external(self) -> Path | None:
-        return next(
-            (
-                path
-                for directory in (self.plist.parent, *_SYSTEM_AGENTS)
-                if os.path.lexists(path := directory / f"{_LABEL}.plist")
-            ),
-            None,
-        )
+        for directory in (self.plist.parent, *_SYSTEM_AGENTS):
+            path = directory / f"{_LABEL}.plist"
+            if os.path.lexists(path):
+                return path
+        return None
 
     def job(self, *, require_gui: bool = False) -> Job | None:
         result = _launchctl("print", self.target)

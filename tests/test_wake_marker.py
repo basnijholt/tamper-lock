@@ -42,6 +42,23 @@ class WakeMarkerTests(unittest.TestCase):
         ok = ddc._ddc_transfer(argv[-2], pass_fds[0])
         return Mock(**{"poll.return_value": int(not ok), "wait.return_value": int(not ok)})
 
+    def test_empty_start_is_quiet_and_marked_start_wakes_and_clears(self):
+        lock = Mock(side_effect=ddc.note_session_locked)
+        hold = guard._DisplayHold(dry_run=False, lock=lock)
+        hold.poll_ddc(True)
+        self.spawn.assert_not_called()
+        self.marker.touch()
+        hold.poll_ddc(True)
+        self.spawn.assert_not_called()
+        self.marker.write_bytes(b"\0")
+        guard._DisplayHold(dry_run=True, lock=lock).poll_ddc(True)
+        self.spawn.assert_not_called()
+        guard._DisplayHold(dry_run=False, lock=lock).poll_ddc(True)
+        self.spawn.assert_called_once()
+        lock.assert_called_once()
+        self.calls.panel.assert_called_once_with("wake", 101)
+        self.assertEqual(self.marker.read_bytes(), b"")
+
     def test_uninstall_leaves_invalid_marker_and_target_untouched(self):
         self.console.return_value = True  # Also exercise the native-lock marker update.
         for kind, content in (

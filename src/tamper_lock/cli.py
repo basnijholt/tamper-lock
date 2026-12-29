@@ -56,43 +56,40 @@ def main(argv: Sequence[str] | None = None) -> int:
         manager = service.Service()
         if args.command == "status":
             print(manager.status())
-        elif args.command == "uninstall":
+            return 0
+        if args.command == "uninstall":
             print("Uninstalled." if manager.uninstall() else "Not configured by this CLI.")
-        else:
-            settings = guard.Settings(
-                args.idle_seconds, args.battery_grace_seconds, args.dell_standby
+            return 0
+        settings = guard.Settings(args.idle_seconds, args.battery_grace_seconds, args.dell_standby)
+        if args.command == "install":
+            service.check_persistent_python()
+            flags = [
+                "--idle-seconds",
+                str(settings.idle_seconds),
+                "--battery-grace-seconds",
+                str(settings.battery_grace_seconds),
+            ]
+            if settings.dell_standby:
+                flags.append("--dell-standby")
+            manager.install(flags)
+            print(
+                f"Installed {manager.plist}; see {manager.log} for startup and monitoring warnings."
             )
-            if args.command == "install":
-                service.check_persistent_python()
-                flags = [
-                    "--idle-seconds",
-                    str(settings.idle_seconds),
-                    "--battery-grace-seconds",
-                    str(settings.battery_grace_seconds),
-                ]
-                if settings.dell_standby:
-                    flags.append("--dell-standby")
-                manager.install(flags)
-                print(
-                    f"Installed {manager.plist}; see {manager.log} for startup and monitoring warnings."
-                )
-            elif args.dry_run and not service.is_cli_agent():
-                return monitor.run_physical_idle(
-                    guard.PhysicalIdle(dry_run=True, settings=settings), managed=False
-                )
-            else:
-                if service.is_cli_agent() and not hardware.is_console_user():
-                    return 0  # KeepAlive retries when this account is back on the console.
-                service.require_console()
-                managed = manager.managed_run()
-                with service.live_guard(wait=managed, read_only=args.dry_run):
-                    managed = manager.managed_run()
-                    return monitor.run_physical_idle(
-                        guard.PhysicalIdle(dry_run=args.dry_run, settings=settings),
-                        managed=managed,
-                        uninstall_requested=manager.uninstall_requested if managed else None,
-                    )
+            return 0
+        if args.dry_run and not service.is_cli_agent():
+            return monitor.run_physical_idle(
+                guard.PhysicalIdle(dry_run=True, settings=settings), managed=False
+            )
+        if service.is_cli_agent() and not hardware.is_console_user():
+            return 0  # KeepAlive retries when this account is back on the console.
+        service.require_console()
+        with service.live_guard(wait=manager.managed_run(), read_only=args.dry_run):
+            managed = manager.managed_run()
+            return monitor.run_physical_idle(
+                guard.PhysicalIdle(dry_run=args.dry_run, settings=settings),
+                managed=managed,
+                uninstall_requested=manager.uninstall_requested if managed else None,
+            )
     except (OSError, service.ServiceError, subprocess.SubprocessError) as exc:
         print(f"tamper-lock: {exc}", file=sys.stderr)
         return 1
-    return 0

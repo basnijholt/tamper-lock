@@ -14,7 +14,7 @@ from functools import reduce
 from operator import xor
 from pathlib import Path
 
-from .hardware import IOKIT, bind, external_display_ids, is_console_user
+from .hardware import API_ERRORS, IOKIT, bind, external_display_ids, is_console_user
 
 # Serializes DDC transfers. Its size says what a dark external display is owed; zero is nothing.
 _DDC_LOCK = Path.home() / ".tamper-lock-ddc.lock"
@@ -190,5 +190,5 @@ def _helper() -> int:
     try:
         op, fd = sys.argv[1:]
         return int(op not in ("probe", "wake", "standby") or not _ddc_transfer(op, int(fd)))
-    except (OSError, AttributeError, ctypes.ArgumentError, RuntimeError, ValueError):
+    except API_ERRORS:
         return 1

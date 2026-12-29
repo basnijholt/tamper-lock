@@ -12,12 +12,10 @@ from contextlib import chdir
 from pathlib import Path
 from unittest.mock import patch
 
-from test_guard import RealAPITests
+from test_guard import HOSTED_MACOS, RealAPITests
 
 from tamper_lock import cli as command
 from tamper_lock import service
-
-_HOSTED_MACOS = sys.platform == "darwin" and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
 
 
 def cli(*args: str) -> str:
@@ -30,7 +28,7 @@ def cli(*args: str) -> str:
     return result.stdout
 
 
-@unittest.skipUnless(_HOSTED_MACOS, "changes launchd jobs; disposable GitHub-hosted macOS only")
+@unittest.skipUnless(HOSTED_MACOS, "changes launchd jobs; disposable GitHub-hosted macOS only")
 class HostedCLITests(unittest.TestCase):
     def setUp(self):
         home = self.enterContext(tempfile.TemporaryDirectory())
@@ -97,7 +95,7 @@ class HostedCLITests(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    if not _HOSTED_MACOS:
+    if not HOSTED_MACOS:
         sys.exit("Refusing macOS API and launchd checks outside a disposable GitHub-hosted Mac")
     with tempfile.TemporaryDirectory() as home:
         os.environ["HOME"] = home
