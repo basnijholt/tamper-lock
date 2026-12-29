@@ -12,7 +12,8 @@ from contextlib import chdir
 from pathlib import Path
 from unittest.mock import patch
 
-from test_guard import HOSTED_MACOS, RealAPITests
+from guard_fixtures import HOSTED_MACOS
+from test_native_macos import RealAPITests
 
 from tamper_lock import cli as command
 from tamper_lock import service
