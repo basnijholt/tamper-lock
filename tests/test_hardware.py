@@ -1,15 +1,17 @@
 """Parse macOS hardware observations and track attachment changes."""
 
+import os
 import plistlib
 import subprocess
+import time
 import unittest
 from dataclasses import replace
 from unittest.mock import patch
 
 from guard_fixtures import isolate_marker
 
+from tamper_lock import ddc, hardware
 from tamper_lock import guard as tamper_lock
-from tamper_lock import hardware
 
 
 class PlistTests(unittest.TestCase):
@@ -32,17 +34,17 @@ class PlistTests(unittest.TestCase):
         self.assertIsNone(hardware._parse_screen_locked(None))
 
     def test_console_user_matches_nonroot_effective_uid(self):
-        with patch.object(hardware.os, "stat") as stat:
+        with patch.object(os, "stat") as stat:
             stat.return_value.st_uid = 501
-            with patch.object(hardware.os, "geteuid", return_value=501):
+            with patch.object(os, "geteuid", return_value=501):
                 self.assertTrue(hardware.is_console_user())
                 stat.side_effect = OSError
                 self.assertFalse(hardware.is_console_user())
             stat.side_effect = None
-            with patch.object(hardware.os, "geteuid", return_value=502):
+            with patch.object(os, "geteuid", return_value=502):
                 self.assertFalse(hardware.is_console_user())
             stat.return_value.st_uid = 0
-            with patch.object(hardware.os, "geteuid", return_value=0):
+            with patch.object(os, "geteuid", return_value=0):
                 self.assertFalse(hardware.is_console_user())
 
     def test_clamshell_and_battery(self):
@@ -105,9 +107,9 @@ class PlistTests(unittest.TestCase):
             {"IOConsoleUsers": [{"kCGSSessionOnConsoleKey": True}]}
         )
         with (
-            patch.object(tamper_lock.time, "monotonic", side_effect=(1000, 1600)),
+            patch.object(time, "monotonic", side_effect=(1000, 1600)),
             patch.object(hardware, "is_console_user", return_value=True),
-            patch.object(tamper_lock, "note_session_locked"),
+            patch.object(ddc, "note_session_locked"),
             patch.object(tamper_lock, "_lock_screen") as lock,
         ):
             tamper_lock.PhysicalIdle(dry_run=False).input()
@@ -121,7 +123,7 @@ class TransitionTests(unittest.TestCase):
     def setUp(self):
         isolate_marker(self)
 
-    ready = tamper_lock.HardwareState(screen_locked=False, lid_closed=True, ac_connected=True)
+    ready = hardware.HardwareState(screen_locked=False, lid_closed=True, ac_connected=True)
     opened = replace(ready, lid_closed=False)
     unplugged = replace(ready, ac_connected=False)
     changed = replace(ready, lid_closed=False, ac_connected=False)

@@ -1,9 +1,11 @@
 """Exercise the HID input watcher and listen-only pointer tap."""
 
+import ctypes
 import gc
 import plistlib
 import signal
 import threading
+import time
 import unittest
 import weakref
 from unittest.mock import call, patch
@@ -30,7 +32,7 @@ class InputTests(MonitorFixture, unittest.TestCase):
         self.api.IOServiceOpen.assert_not_called()
 
     def test_lid_construction_failure_warns_once_and_still_watches_input(self):
-        tamper_lock.ctypes.c_uint32.in_dll.side_effect = ValueError("mach_task_self_")
+        ctypes.c_uint32.in_dll.side_effect = ValueError("mach_task_self_")
 
         def resume():
             self.clock.return_value = 1600
@@ -103,7 +105,7 @@ class InputTests(MonitorFixture, unittest.TestCase):
                 patch.object(
                     tamper_lock, "_HardwareSample", wraps=tamper_lock._HardwareSample
                 ) as samples,
-                patch.object(tamper_lock, "read_hardware_state", side_effect=read),
+                patch.object(hardware, "read_hardware_state", side_effect=read),
                 self.assertLogs(level="WARNING"),
             ):
                 self.run_monitor()
@@ -121,7 +123,7 @@ class InputTests(MonitorFixture, unittest.TestCase):
         mock_hold_apis(self.api)
         self.api.CFBooleanGetValue.return_value = True
         self.api.IOHIDCheckAccess.return_value = 1
-        waits = tamper_lock.time.sleep
+        waits = time.sleep
         waits.side_effect = lambda _seconds: next(ticks)()
         ticks = iter(
             (
@@ -146,7 +148,7 @@ class InputTests(MonitorFixture, unittest.TestCase):
         self.api.IOHIDManagerOpen.return_value = (
             -536870203
         )  # Signed kIOReturnExclusiveAccess (0xE00002C5).
-        tamper_lock.time.sleep.side_effect = lambda _seconds: signal.raise_signal(signal.SIGTERM)
+        time.sleep.side_effect = lambda _seconds: signal.raise_signal(signal.SIGTERM)
         with self.assertLogs(level="WARNING") as log, self.assertRaises(SystemExit):
             self.run_monitor()
         self.assertEqual(len(log.output), 1)

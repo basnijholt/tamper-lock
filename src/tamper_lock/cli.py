@@ -9,6 +9,8 @@ from collections.abc import Sequence
 
 from . import guard, hardware, monitor, service
 
+__all__ = ["main"]
+
 
 def _seconds(value: str) -> int:
     number = int(value)

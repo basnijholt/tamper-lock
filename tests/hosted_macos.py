@@ -53,8 +53,8 @@ class HostedCLITests(unittest.TestCase):
     def test_launchagent_lifecycle_with_observer_not_live_guard(self):
         service.check_persistent_python()
         manager = service.Service()
-        self.assertFalse(manager.external())
-        self.assertIsNone(manager.job(require_gui=True))
+        self.assertFalse(manager._external())
+        self.assertIsNone(manager._job(require_gui=True))
         self.assertIn("Not configured", cli("status"))
         # Use the real installer and launchd, but with the read-only runtime.
         # The public install command never accepts or silently adds --dry-run.
@@ -62,7 +62,7 @@ class HostedCLITests(unittest.TestCase):
 
         def running_with_guard(previous_pid=None):
             for _ in range(100):  # Allow for the 5-second launchd throttle and observer startup.
-                job = manager.job(require_gui=True)
+                job = manager._job(require_gui=True)
                 if job and job.pid and job.pid != previous_pid:
                     try:
                         with service.live_guard(read_only=True):
@@ -90,7 +90,7 @@ class HostedCLITests(unittest.TestCase):
                 restore.assert_called_once_with()
         with service.live_guard(read_only=True):  # The observer handed the lock back.
             self.assertFalse(manager.plist.exists())
-        self.assertIsNone(manager.job(require_gui=True))
+        self.assertIsNone(manager._job(require_gui=True))
         self.assertTrue(manager.log.is_file())
         self.assertIn("Not configured", cli("status"))
 

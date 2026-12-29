@@ -18,6 +18,15 @@ from xml.parsers.expat import ExpatError
 
 from . import guard, hardware
 
+__all__ = [
+    "Service",
+    "ServiceError",
+    "check_persistent_python",
+    "is_cli_agent",
+    "live_guard",
+    "require_console",
+]
+
 _LABEL = "org.nixos.tamper-lock"
 _LIVE_LOCK = Path(f"/Users/Shared/.{_LABEL}.lock")
 _SYSTEM_AGENTS = (Path("/Library/LaunchAgents"), Path("/System/Library/LaunchAgents"))
@@ -30,7 +39,7 @@ class ServiceError(RuntimeError):
 
 
 @dataclass(frozen=True)
-class Job:
+class _Job:
     path: Path | None
     pid: int | None
 
@@ -94,7 +103,7 @@ class Service:
         self.domain = f"gui/{os.geteuid()}"
         self.target = f"{self.domain}/{_LABEL}"
 
-    def configured(self) -> bool:
+    def _configured(self) -> bool:
         if not os.path.lexists(self.plist):
             return False
         if not self.plist.is_symlink() and self.plist.is_file():
@@ -111,14 +120,14 @@ class Service:
                 pass
         raise ServiceError(f"Not managed by this CLI: {self.plist}")
 
-    def external(self) -> Path | None:
+    def _external(self) -> Path | None:
         for directory in (self.plist.parent, *_SYSTEM_AGENTS):
             path = directory / f"{_LABEL}.plist"
             if os.path.lexists(path):
                 return path
         return None
 
-    def job(self, *, require_gui: bool = False) -> Job | None:
+    def _job(self, *, require_gui: bool = False) -> _Job | None:
         result = _launchctl("print", self.target)
         if result.returncode:
             if "Could not find service" in result.stderr:
@@ -132,18 +141,18 @@ class Service:
             )
         path = re.search(r"^\tpath = (.+)$", result.stdout, re.MULTILINE)
         pid = re.search(r"^\tpid = ([1-9][0-9]*)$", result.stdout, re.MULTILINE)
-        return Job(Path(path[1]) if path else None, int(pid[1]) if pid else None)
+        return _Job(Path(path[1]) if path else None, int(pid[1]) if pid else None)
 
     def managed_run(self) -> bool:
-        job = self.job(require_gui=True)
+        job = self._job(require_gui=True)
         managed = job is not None and job.pid == os.getpid()
         if is_cli_agent() and (
-            job is None or not managed or not self.owns(job) or not self.configured()
+            job is None or not managed or not self._owns(job) or not self._configured()
         ):
             raise ServiceError("The CLI-owned job is missing its configuration; no guard started")
         if managed:
             return True  # Both launchd owners restart on SIGTERM; do not clear lid override on AC.
-        if job or self.external() or self.configured():
+        if job or self._external() or self._configured():
             raise ServiceError(f"{_LABEL} is already configured or loaded; use its service manager")
         return False
 
@@ -170,7 +179,7 @@ class Service:
             pass
         return False
 
-    def owns(self, job: Job) -> bool:
+    def _owns(self, job: _Job) -> bool:
         return (
             job.path is not None
             and job.path.parent.resolve() / job.path.name
@@ -178,27 +187,27 @@ class Service:
         )
 
     def status(self) -> str:
-        job = self.job()
+        job = self._job()
         try:
-            owned = self.configured()
+            owned = self._configured()
         except ServiceError:
             owned = False
             configuration = f"Unrecognized configuration: {self.plist}"
         else:
             configuration = f"Configured: {self.plist}" if owned else "Not configured by this CLI"
-        external = self.external()
+        external = self._external()
         if external:
             configuration += f"; externally configured: {external}"
         if not job:
             return f"{configuration}; not loaded."
-        origin = "CLI service" if owned and self.owns(job) else "external service"
+        origin = "CLI service" if owned and self._owns(job) else "external service"
         state = f"running (PID {job.pid})" if job.pid else "loaded, not running"
         return f"{configuration}; {origin} {state}. Input Monitoring is not verified."
 
     def install(self, arguments: list[str]) -> None:
         with live_guard():
             require_console()
-            if self.job(require_gui=True) or self.external() or self.configured():
+            if self._job(require_gui=True) or self._external() or self._configured():
                 raise ServiceError(f"{_LABEL} already configured or loaded; no changes made")
             if self.log.is_symlink() or (os.path.lexists(self.log) and not self.log.is_file()):
                 raise ServiceError(f"Not a regular log file: {self.log}")
@@ -244,8 +253,8 @@ class Service:
                     # bootstrap can time out or be interrupted after launchd accepted it.
                     # A child cannot enter the live guard after its plist vanished.
                     try:
-                        if (job := self.job()) is not None:
-                            if not self.owns(job):
+                        if (job := self._job()) is not None:
+                            if not self._owns(job):
                                 raise ServiceError(
                                     "launchd reports a job with a different or unknown path"
                                 )
@@ -260,9 +269,9 @@ class Service:
                     raise
 
     def uninstall(self) -> bool:
-        owned = self.configured()
-        job = self.job()
-        if self.external() or (job and (not owned or not self.owns(job))):
+        owned = self._configured()
+        job = self._job()
+        if self._external() or (job and (not owned or not self._owns(job))):
             raise ServiceError(f"{_LABEL} belongs to another manager; no changes made")
         if not owned:
             return False
@@ -277,12 +286,12 @@ class Service:
                     timeout_message="Timed out waiting for launchd; keep the lid open and rerun uninstall"
                 )
             with live_guard(wait=True):
-                if self.job() or self.external():
+                if self._job() or self._external():
                     raise ServiceError(
                         f"{_LABEL} was loaded or configured during removal; no recovery attempted"
                     )
                 require_console()
-                if self.configured():
+                if self._configured():
                     self.plist.unlink()  # A failed cleanup must not reactivate it at next login.
                     guard.restore_after_uninstall()
         return True
@@ -297,7 +306,7 @@ class Service:
                 raise ServiceError(result.stderr.strip() or f"bootout exited {result.returncode}")
         # Even a successful bootout can return while launchd is still removing the job.
         deadline = time.monotonic() + 25
-        while self.job() is not None:
+        while self._job() is not None:
             if time.monotonic() >= deadline:
                 raise ServiceError(timeout_message)
             time.sleep(0.2)

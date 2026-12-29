@@ -14,7 +14,17 @@ from functools import reduce
 from operator import xor
 from pathlib import Path
 
-from .hardware import API_ERRORS, IOKIT, bind, external_display_ids, is_console_user
+from . import hardware
+
+__all__ = [
+    "WAKE_AND_LOCK",
+    "WAKE_SECONDS",
+    "complete_wake",
+    "launch_ddc",
+    "note_session_locked",
+    "stop_child",
+    "wake_obligation",
+]
 
 # Serializes DDC transfers. Its size says what a dark external display is owed; zero is nothing.
 _DDC_LOCK = Path.home() / ".tamper-lock-ddc.lock"
@@ -57,25 +67,29 @@ def note_session_locked() -> None:
 
 def _require_owner() -> None:
     # A killed guard cannot reap its child. An orphan must stop, even on the same console.
-    if os.getppid() == 1 or not is_console_user():
+    if os.getppid() == 1 or not hardware.is_console_user():
         raise RuntimeError("guard exited or console user changed during DDC transfer")
 
 
 def _ddc_panel(op: str, entry: int) -> bool:
     # Based on the MIT-licensed Dell DDC probe.
     ptr, uint, status = ctypes.c_void_p, ctypes.c_uint32, ctypes.c_int
-    iokit = ctypes.CDLL(IOKIT)
-    match = bind(iokit, "IORegistryEntryIDMatching", ptr, ctypes.c_uint64)(entry)
-    service = bind(iokit, "IOServiceGetMatchingService", uint, uint, ptr)(0, match) if match else 0
+    iokit = ctypes.CDLL(hardware.IOKIT)
+    match = hardware.bind(iokit, "IORegistryEntryIDMatching", ptr, ctypes.c_uint64)(entry)
+    service = (
+        hardware.bind(iokit, "IOServiceGetMatchingService", uint, uint, ptr)(0, match)
+        if match
+        else 0
+    )
     av = (
-        bind(iokit, "IOAVServiceCreateWithService", ptr, ptr, uint)(None, service)
+        hardware.bind(iokit, "IOAVServiceCreateWithService", ptr, ptr, uint)(None, service)
         if service
         else None
     )
     if not av:
         return False
-    write = bind(iokit, "IOAVServiceWriteI2C", status, ptr, uint, uint, ptr, uint)
-    read = bind(iokit, "IOAVServiceReadI2C", status, ptr, uint, uint, ptr, uint)
+    write = hardware.bind(iokit, "IOAVServiceWriteI2C", status, ptr, uint, uint, ptr, uint)
+    read = hardware.bind(iokit, "IOAVServiceReadI2C", status, ptr, uint, uint, ptr, uint)
 
     def send(*payload):
         _require_owner()
@@ -117,11 +131,11 @@ def _ddc_panel(op: str, entry: int) -> bool:
 def _ddc_transfer(op: str, fd: int) -> bool:
     signal.alarm(WAKE_SECONDS if op == "wake" else 5)
     if op != "wake":
-        ids = external_display_ids(timeout=2)
+        ids = hardware.external_display_ids(timeout=2)
         return bool(ids and len(ids) == 1 and _ddc_panel(op, next(iter(ids))))
     if (owed := _marker_state(fd)) != _WAKE:
         return owed == 0
-    while (ids := external_display_ids(timeout=2)) != frozenset():
+    while (ids := hardware.external_display_ids(timeout=2)) != frozenset():
         _require_owner()
         if ids and all(
             [_ddc_panel(op, entry) for entry in ids]
@@ -190,5 +204,5 @@ def _helper() -> int:
     try:
         op, fd = sys.argv[1:]
         return int(op not in ("probe", "wake", "standby") or not _ddc_transfer(op, int(fd)))
-    except API_ERRORS:
+    except hardware.API_ERRORS:
         return 1

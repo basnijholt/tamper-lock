@@ -17,13 +17,15 @@ repos:
       - id: ruff-format
         args: [--check]
 
-  - repo: https://github.com/basnijholt/privata
-    rev: 1473db3820aa8dd293a6483052f1d3d13003c937 # v0.11.1
-    hooks:
-      - id: privata
-
   - repo: local
     hooks:
+      - id: privata
+        name: Enforce module privacy
+        entry: privata --methods --require-all --no-reexports .
+        language: python
+        additional_dependencies: ["privata==0.11.1"]
+        pass_filenames: false
+
       - id: mypy
         name: mypy (type checker)
         entry: env -u VIRTUAL_ENV uv run --locked mypy src

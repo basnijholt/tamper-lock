@@ -49,8 +49,7 @@ class PhysicalIdleTests(IdleFixture, unittest.TestCase):
     def test_only_input_at_threshold_locks_once_before_a_burst(self):
         self.input_at(1599)
         self.lock.assert_not_called()
-        self.clock.return_value = 2199
-        self.idle.check_console()
+        self.poll_at(2199, allow_hold=False)
         self.lock.assert_not_called()
         self.lock.side_effect = lambda: self.idle.input() if self.lock.call_count == 1 else None
         self.idle.input()
@@ -65,22 +64,16 @@ class PhysicalIdleTests(IdleFixture, unittest.TestCase):
         self.lock.assert_not_called()
 
     def test_native_lock_and_unlock_without_hid_resets_idle(self):
-        self.clock.return_value = 1600
-        self.console.return_value = True
-        self.idle.check_console()
-        self.console.return_value = None
-        self.idle.check_console()
-        self.clock.return_value = 2500
-        self.console.return_value = False
-        self.idle.check_console()
+        self.poll_at(1600, locked=True, allow_hold=False)
+        self.poll_at(1601, locked=None, allow_hold=False)
+        self.poll_at(2500, allow_hold=False)
         self.input_at(2501)
         self.lock.assert_not_called()
         self.input_at(3101)
         self.lock.assert_called_once_with()
 
     def test_first_input_can_be_the_first_unlocked_observation(self):
-        self.console.return_value = True
-        self.idle.check_console()
+        self.poll_at(1000, locked=True, allow_hold=False)
         self.console.return_value = False
         self.input_at(2000)
         self.lock.assert_not_called()

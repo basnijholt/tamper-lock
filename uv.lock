@@ -466,6 +466,15 @@ wheels = [
 ]
 
 [[package]]
+name = "privata"
+version = "0.11.1"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/30/b0/24af0c618527d2850572fea4420ab389e84be5629c485504a463090a50b1/privata-0.11.1.tar.gz", hash = "sha256:f73cc27335c1faaf989d282bde8191650d55a76b7e929c301089777b710ec62b", size = 133279, upload-time = "2026-12-06T17:16:58.367Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/53/db/736ecc6137a8f9e756354dae65ef649f27d30dfd9a2e9af01226c2809ed4/privata-0.11.1-py3-none-any.whl", hash = "sha256:b59179045b0294fc0e8bf4d6638cb3c4ba43e4856a9eee05decd393c7e689b14", size = 49370, upload-time = "2026-12-06T17:16:56.851Z" },
+]
+
+[[package]]
 name = "pygments"
 version = "2.21.1"
 source = { registry = "https://pypi.org/simple" }
@@ -589,6 +598,7 @@ source = { editable = "." }
 dev = [
     { name = "mypy" },
     { name = "prek" },
+    { name = "privata" },
     { name = "ty" },
 ]
 docs = [
@@ -603,6 +613,7 @@ docs = [
 dev = [
     { name = "mypy", specifier = ">=2.5.0" },
     { name = "prek", specifier = "==0.6.2" },
+    { name = "privata", specifier = ">=0.11.1" },
     { name = "ty", specifier = ">=1.5.0" },
 ]
 docs = [

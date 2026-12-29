@@ -1,5 +1,6 @@
 """Exercise the public parser and lifecycle without a real launchd or guard."""
 
+import ctypes
 import errno
 import io
 import os
@@ -7,12 +8,13 @@ import plistlib
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
-from tamper_lock import cli, ddc, hardware, service
+from tamper_lock import cli, ddc, service
 
 _CLI_AGENT = {"TAMPER_LOCK_OWNER": "tamper-lock-cli-v1"}
 
@@ -27,7 +29,7 @@ class CLITests(unittest.TestCase):
         self.console = self.enterContext(
             patch("tamper_lock.hardware.is_console_user", return_value=True)
         )
-        self.enterContext(patch.object(service.os, "geteuid", return_value=501))
+        self.enterContext(patch.object(os, "geteuid", return_value=501))
         self.enterContext(patch.object(service, "_SYSTEM_AGENTS", (self.home / "external",)))
         self.plist = self.home / "Library/LaunchAgents/tamper-lock.plist"
         self.foreign = self.home / "external/org.nixos.tamper-lock.plist"
@@ -163,7 +165,7 @@ class CLITests(unittest.TestCase):
         second_home.mkdir()
         with (
             patch.object(Path, "home", return_value=second_home),
-            patch.object(service.os, "geteuid", return_value=502),
+            patch.object(os, "geteuid", return_value=502),
         ):
             with service.live_guard():
                 code, output = self.invoke("run")
@@ -248,7 +250,7 @@ class CLITests(unittest.TestCase):
         self.guard.assert_called_once()
 
     def test_install_leaves_desktop_power_and_display_alone(self):
-        with patch.object(hardware.ctypes, "CDLL", side_effect=AssertionError):
+        with patch.object(ctypes, "CDLL", side_effect=AssertionError):
             self.assertEqual(self.invoke("install")[0], 0)
         self.assertTrue(self.plist.exists())
 
@@ -381,7 +383,7 @@ class CLITests(unittest.TestCase):
             return self.launchctl(*args)
 
         self.enterContext(patch.object(service, "_launchctl", side_effect=async_bootout))
-        self.enterContext(patch.object(service.time, "sleep"))
+        self.enterContext(patch.object(time, "sleep"))
 
     def assert_async_bootout(self, returncode):
         self.assertEqual(self.invoke("install")[0], 0)
@@ -412,7 +414,7 @@ class CLITests(unittest.TestCase):
 
         with (
             patch.object(service, "_launchctl", side_effect=blocked_bootout),
-            patch.object(service.time, "monotonic", side_effect=(0, 30)),
+            patch.object(time, "monotonic", side_effect=(0, 30)),
         ):
             code, output = self.invoke("uninstall")
         self.assertNotEqual(code, 0)

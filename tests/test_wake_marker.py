@@ -1,14 +1,17 @@
 """Exercise uninstall's real marker handling with fake display and lid APIs."""
 
+import ctypes
 import os
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, call, patch
 
-from tamper_lock import ddc, guard, service
+from tamper_lock import ddc, guard, hardware, service
 
 
 class WakeMarkerTests(unittest.TestCase):
@@ -17,26 +20,25 @@ class WakeMarkerTests(unittest.TestCase):
         self.home = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.marker = self.home / "ddc.lock"
         self.enterContext(patch.object(ddc, "_DDC_LOCK", self.marker))
-        self.enterContext(patch.object(guard.hardware, "is_console_user", return_value=True))
-        self.enterContext(patch.object(ddc, "is_console_user", return_value=True))
+        self.enterContext(patch.object(hardware, "is_console_user", return_value=True))
         self.console = self.enterContext(
-            patch.object(guard, "read_screen_locked", return_value=False)
+            patch.object(hardware, "read_screen_locked", return_value=False)
         )
-        self.enterContext(patch.object(ddc.signal, "alarm"))
+        self.enterContext(patch.object(signal, "alarm"))
         self.displays = self.enterContext(
-            patch.object(ddc, "external_display_ids", return_value=frozenset({101}))
+            patch.object(hardware, "external_display_ids", return_value=frozenset({101}))
         )
-        self.enterContext(patch.object(guard.ctypes, "CDLL"))
+        self.enterContext(patch.object(ctypes, "CDLL"))
         self.calls = Mock()
         self.lid = self.calls.lid
         self.lid.has_lid = True
         self.lid.closed.return_value = False
-        self.enterContext(patch.object(guard, "LidControl", return_value=self.lid))
+        self.enterContext(patch.object(hardware, "LidControl", return_value=self.lid))
         self.enterContext(patch.object(guard, "_lock_screen", self.calls.lock_screen))
         self.calls.panel.return_value = True
         self.enterContext(patch.object(ddc, "_ddc_panel", self.calls.panel))
         self.spawn = self.enterContext(
-            patch.object(ddc.subprocess, "Popen", side_effect=self.spawn_child)
+            patch.object(subprocess, "Popen", side_effect=self.spawn_child)
         )
 
     @staticmethod
@@ -75,7 +77,7 @@ class WakeMarkerTests(unittest.TestCase):
         self.assertEqual(self.marker.read_bytes(), b"")
 
     def test_pending_wake_retries_when_a_dark_reconnect_is_not_online(self):
-        clock = self.enterContext(patch.object(guard.time, "monotonic"))
+        clock = self.enterContext(patch.object(time, "monotonic"))
         for online, recovered_at in ((0, 140), (1, 121)):
             with self.subTest(online=online):
                 self.spawn.reset_mock()
@@ -113,7 +115,7 @@ class WakeMarkerTests(unittest.TestCase):
         lock = Mock(side_effect=ddc.note_session_locked)
         hold = guard._DisplayHold(dry_run=False, lock=lock, dell_standby=True)
         hold.probed = hold.brightness_checked = True
-        with patch.object(guard.time, "monotonic", side_effect=(100, 120, 140)):
+        with patch.object(time, "monotonic", side_effect=(100, 120, 140)):
             for _ in range(3):
                 hold.poll_ddc(0)
         self.spawn.assert_not_called()
@@ -224,7 +226,7 @@ class WakeMarkerTests(unittest.TestCase):
         self.assertEqual(self.marker.read_bytes(), b"")
 
     def test_uninstall_waits_for_real_wake_child_after_bootout_and_reports_failures(self):
-        self.enterContext(patch.object(service.Path, "home", return_value=self.home))
+        self.enterContext(patch.object(Path, "home", return_value=self.home))
         self.enterContext(patch.object(service, "_LIVE_LOCK", self.home / "machine.lock"))
         self.enterContext(patch.object(service, "_SYSTEM_AGENTS", ()))
         self.enterContext(patch.object(ddc, "WAKE_SECONDS", 1))

@@ -1,5 +1,6 @@
 """Expose a hosted macOS binding check without running it in the portable suite."""
 
+import ctypes
 import subprocess
 import unittest
 from unittest.mock import Mock
@@ -20,7 +21,7 @@ class RealAPITests(unittest.TestCase):
 
     def test_lid_control_and_hold(self):
         lid = hardware.LidControl(
-            *map(tamper_lock.ctypes.CDLL, (tamper_lock.IOKIT, tamper_lock.CORE_FOUNDATION)),
+            *map(ctypes.CDLL, (hardware.IOKIT, hardware.CORE_FOUNDATION)),
             dry_run=False,
         )
         print("closed", lid.closed(), "on AC", lid.on_ac(), "docked", lid.external_count())

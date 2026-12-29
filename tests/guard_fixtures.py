@@ -1,9 +1,11 @@
 """Fake macOS APIs, clocks and isolated Dell markers for guard tests."""
 
+import ctypes
 import itertools
 import os
 import sys
 import tempfile
+import time
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -67,7 +69,7 @@ def mock_panel(test, api):
         return result
 
     api.ddc_result.side_effect = lambda op: int(op != "wake")
-    test.enterContext(patch.object(tamper_lock, "launch_ddc", side_effect=launch))
+    return test.enterContext(patch.object(tamper_lock, "_launch_ddc", side_effect=launch))
 
 
 def manual_sample(started, state=None):
@@ -77,16 +79,14 @@ def manual_sample(started, state=None):
 
 
 class IdleFixture:
-    docked = tamper_lock.HardwareState(False, True, True, external_displays=frozenset({101}))
+    docked = hardware.HardwareState(False, True, True, external_displays=frozenset({101}))
     undocked = replace(docked, external_displays=frozenset())
     open_on_ac = replace(undocked, lid_closed=False)
 
     def setUp(self):
-        self.clock = self.enterContext(
-            patch.object(tamper_lock.time, "monotonic", return_value=1000)
-        )
+        self.clock = self.enterContext(patch.object(time, "monotonic", return_value=1000))
         self.console = self.enterContext(
-            patch.object(tamper_lock, "read_screen_locked", return_value=False)
+            patch.object(hardware, "read_screen_locked", return_value=False)
         )
         self.enterContext(patch.object(hardware, "is_console_user", return_value=True))
         self.pmset = self.enterContext(patch("subprocess.check_output", return_value=b""))
@@ -111,7 +111,7 @@ class IdleFixture:
         self.idle.input()
 
     def hold_apis(self):
-        cdll = self.enterContext(patch.object(tamper_lock.ctypes, "CDLL"))
+        cdll = self.enterContext(patch.object(ctypes, "CDLL"))
         mock_hold_apis(cdll.return_value)
         return cdll
 
@@ -122,7 +122,7 @@ class LidFixture(IdleFixture):
         api.CFBooleanGetValue.return_value = closed
         api.CFGetTypeID.return_value = api.CFBooleanGetTypeID.return_value = 21
         api.IOServiceOpen.return_value = api.IOConnectCallScalarMethod.return_value = 0
-        with patch.object(tamper_lock.ctypes.c_uint32, "in_dll", return_value=4):
+        with patch.object(ctypes.c_uint32, "in_dll", return_value=4):
             self.idle.lid = hardware.LidControl(api, api, dry_run=False)
 
 
@@ -131,22 +131,18 @@ class MonitorFixture:
         self.active_console = self.enterContext(
             patch.object(hardware, "is_console_user", return_value=True)
         )
-        self.api = self.enterContext(patch.object(tamper_lock.ctypes, "CDLL")).return_value
-        self.mode = self.enterContext(
-            patch.object(tamper_lock.ctypes.c_void_p, "in_dll")
-        ).return_value
-        self.enterContext(patch.object(tamper_lock.ctypes.c_uint32, "in_dll", return_value=4))
+        self.api = self.enterContext(patch.object(ctypes, "CDLL")).return_value
+        self.mode = self.enterContext(patch.object(ctypes.c_void_p, "in_dll")).return_value
+        self.enterContext(patch.object(ctypes.c_uint32, "in_dll", return_value=4))
         self.console = self.enterContext(
-            patch.object(tamper_lock, "read_screen_locked", return_value=False)
+            patch.object(hardware, "read_screen_locked", return_value=False)
         )
         self.enterContext(
             patch.object(
-                tamper_lock, "read_hardware_state", side_effect=AssertionError("unstubbed probe")
+                hardware, "read_hardware_state", side_effect=AssertionError("unstubbed probe")
             )
         )
-        self.clock = self.enterContext(
-            patch.object(tamper_lock.time, "monotonic", return_value=1000)
-        )
+        self.clock = self.enterContext(patch.object(time, "monotonic", return_value=1000))
         self.lock = self.enterContext(patch.object(tamper_lock, "_lock_screen"))
         self.api.IOHIDCheckAccess.return_value = self.api.IOHIDManagerOpen.return_value = 0
         self.api.CFRunLoopRunInMode.return_value = (
@@ -166,7 +162,7 @@ class MonitorFixture:
         self.enterContext(
             patch.object(ddc, "launch_ddc", side_effect=AssertionError("unstubbed DDC helper"))
         )
-        self.enterContext(patch.object(tamper_lock.time, "sleep"))
+        self.enterContext(patch.object(time, "sleep"))
 
     def run_monitor(self, *, dry_run=False):
         monitor.run_physical_idle(

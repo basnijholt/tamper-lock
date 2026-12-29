@@ -1,5 +1,6 @@
 """Exercise monitor startup, polling and cleanup through the run loop."""
 
+import logging
 import signal
 import subprocess
 import unittest
@@ -186,7 +187,7 @@ class MonitorLifecycleTests(MonitorFixture, unittest.TestCase):
             self.console.side_effect = switch_console_during_read
             return 3
 
-        with patch.object(tamper_lock, "complete_wake") as wake:
+        with patch.object(ddc, "complete_wake") as wake:
             self.stop_monitor(next_poll)
         wake.assert_not_called()
         self.assertEqual(ddc._DDC_LOCK.read_bytes(), b"\0")
@@ -267,7 +268,7 @@ class MonitorLifecycleTests(MonitorFixture, unittest.TestCase):
             self.api.ddc("wake")
             ddc._DDC_LOCK.write_bytes(b"")
 
-        with patch.object(tamper_lock, "complete_wake", side_effect=complete_wake):
+        with patch.object(ddc, "complete_wake", side_effect=complete_wake):
             self.stop_with_pending_wake()
         wake, lock = call.ddc("wake"), call.lock_screen()
         self.assertEqual([c for c in self.api.mock_calls if c in (lock, wake)], [lock, wake])
@@ -278,7 +279,7 @@ class MonitorLifecycleTests(MonitorFixture, unittest.TestCase):
         child.wait.side_effect = (subprocess.TimeoutExpired("wake", 3), -signal.SIGKILL)
         with (
             patch.object(ddc, "launch_ddc", return_value=child) as launch,
-            patch.object(tamper_lock.logging, "warning") as warn,
+            patch.object(logging, "warning") as warn,
         ):
             self.stop_with_pending_wake()
         launch.assert_called_once_with("wake")
@@ -336,7 +337,7 @@ class MonitorLifecycleTests(MonitorFixture, unittest.TestCase):
             self.assertLessEqual(timeout, 5)
             ddc._DDC_LOCK.write_bytes(b"")
 
-        with patch.object(tamper_lock, "complete_wake", side_effect=complete_wake) as wake:
+        with patch.object(ddc, "complete_wake", side_effect=complete_wake) as wake:
             log = self.stop_monitor()
         self.assertIn("IOConnectCallScalarMethod failed (-0x1)", log)
         self.api.CFRunLoopRunInMode.assert_not_called()

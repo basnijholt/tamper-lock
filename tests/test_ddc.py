@@ -1,13 +1,16 @@
 """Exercise the Dell monitor helper and its serialized bus."""
 
+import ctypes
+import fcntl
 import os
+import signal
+import time
 import unittest
 from unittest.mock import Mock, call, patch
 
 from guard_fixtures import isolate_marker
 
-from tamper_lock import ddc
-from tamper_lock import guard as tamper_lock
+from tamper_lock import ddc, hardware
 
 
 class DDCTests(unittest.TestCase):
@@ -22,14 +25,14 @@ class DDCTests(unittest.TestCase):
             patch.object(ddc, "_open_marker", return_value=api.bus),
             patch.object(ddc, "_marker_state", return_value=0),
             patch.object(os, "ftruncate", api.write),
-            patch.object(ddc.fcntl, "flock", api.flock),
+            patch.object(fcntl, "flock", api.flock),
             patch("subprocess.Popen", api.launch),
         ):
             ddc.launch_ddc("standby")
             ddc.launch_ddc("wake")
             calls = [c for c in api.mock_calls if c[0] in ("flock", "write", "launch")]
             self.assertEqual([c[0] for c in calls], ["flock", "write", "launch", "flock", "launch"])
-            self.assertEqual(calls[0].args, (9, ddc.fcntl.LOCK_EX | ddc.fcntl.LOCK_NB))
+            self.assertEqual(calls[0].args, (9, fcntl.LOCK_EX | fcntl.LOCK_NB))
             self.assertEqual(calls[1], call.write(9, 1))
             self.assertEqual(calls[2].kwargs["pass_fds"], (9,))
             self.assertEqual(calls[3], calls[0])
@@ -55,11 +58,11 @@ class DDCTests(unittest.TestCase):
 
         api.IOAVServiceReadI2C.side_effect = read
         with (
-            patch.object(ddc, "external_display_ids", return_value=frozenset({102})),
-            patch.object(ddc, "is_console_user", return_value=True),
-            patch.object(tamper_lock.ctypes, "CDLL", return_value=api),
-            patch.object(ddc.signal, "alarm"),
-            patch.object(tamper_lock.time, "sleep"),
+            patch.object(hardware, "external_display_ids", return_value=frozenset({102})),
+            patch.object(hardware, "is_console_user", return_value=True),
+            patch.object(ctypes, "CDLL", return_value=api),
+            patch.object(signal, "alarm"),
+            patch.object(time, "sleep"),
         ):
             source, power, standby = b"\x01\x60", b"\x01\xd6", b"\x03\xd6\x00\x04"
             for op, power_replies, expected in (
@@ -85,8 +88,8 @@ class DDCTests(unittest.TestCase):
         for pid, on_console in ((100, False), (1, True)):
             with (
                 self.subTest(pid=pid, on_console=on_console),
-                patch.object(ddc.ctypes, "CDLL") as cdll,
-                patch.object(ddc, "is_console_user", return_value=on_console),
+                patch.object(ctypes, "CDLL") as cdll,
+                patch.object(hardware, "is_console_user", return_value=on_console),
                 patch.object(os, "getppid", return_value=pid),
                 self.assertRaisesRegex(RuntimeError, "guard exited or console user changed"),
             ):
@@ -98,13 +101,13 @@ class DDCTests(unittest.TestCase):
         api.external_display_ids.side_effect = (frozenset({101}), frozenset({102, 103}))
         api.ddc_panel.side_effect = (False, True, True)
         with (
-            patch.object(ddc, "external_display_ids", api.external_display_ids),
+            patch.object(hardware, "external_display_ids", api.external_display_ids),
             patch.object(ddc, "_ddc_panel", api.ddc_panel),
-            patch.object(ddc, "is_console_user", return_value=True),
+            patch.object(hardware, "is_console_user", return_value=True),
             patch.object(ddc, "_marker_state", return_value=2),
             patch.object(os, "ftruncate", api.clear),
-            patch.object(ddc.signal, "alarm", api.alarm),
-            patch.object(tamper_lock.time, "sleep", api.sleep),
+            patch.object(signal, "alarm", api.alarm),
+            patch.object(time, "sleep", api.sleep),
         ):
             self.assertTrue(ddc._ddc_transfer("wake", 9))
         self.assertEqual(api.mock_calls[0], call.alarm(20))

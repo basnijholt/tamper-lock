@@ -1,5 +1,6 @@
 """Exercise the guard’s Dell probe, standby and wake coordination."""
 
+import time
 import unittest
 from dataclasses import replace
 from unittest.mock import Mock, call, patch
@@ -16,7 +17,7 @@ class DellHoldTests(LidFixture, unittest.TestCase):
             dry_run=False, settings=tamper_lock.Settings(dell_standby=opt_in)
         )
         api = self.hold_apis().return_value
-        mock_panel(self, api)
+        self.launch_ddc = mock_panel(self, api)
         api.ddc_result.return_value = 0
         api.ddc_result.side_effect = None
         api.attach_mock(self.lock, "lock_screen")
@@ -77,14 +78,14 @@ class DellHoldTests(LidFixture, unittest.TestCase):
 
     def test_standby_that_cannot_start_returns_auto_lock_to_macos(self):
         api = self.dock_with_ddc()
-        launch = tamper_lock.launch_ddc.side_effect
+        launch = self.launch_ddc.side_effect
 
         def too_many_processes(op):
             if op == "standby":
                 raise BlockingIOError(35, "Resource temporarily unavailable")
             return launch(op)
 
-        tamper_lock.launch_ddc.side_effect = too_many_processes
+        self.launch_ddc.side_effect = too_many_processes
         with self.assertLogs(level="WARNING") as log:
             self.poll_docked()
         self.assertEqual(len(log.output), 1)
@@ -169,7 +170,7 @@ class DellHoldTests(LidFixture, unittest.TestCase):
 
     def test_marker_stat_failure_does_not_block_probing(self):
         api = self.dock_with_ddc()
-        with patch.object(tamper_lock, "wake_obligation", side_effect=PermissionError):
+        with patch.object(ddc, "wake_obligation", side_effect=PermissionError):
             self.poll_docked()
         api.ddc.assert_any_call("probe")
         api.IOPMAssertionCreateWithName.assert_called_once()
@@ -245,7 +246,7 @@ class DellHoldTests(LidFixture, unittest.TestCase):
         self.input_at(1602)
         self.poll_at(1602)
         self.assertEqual(api.ddc.call_args, call("standby"))
-        with patch.object(tamper_lock.time, "sleep") as sleep:
+        with patch.object(time, "sleep") as sleep:
             self.idle.stop(permanent=False)
         self.assertEqual(api.ddc.call_args, call("standby"))
         job.kill.assert_called_once_with()

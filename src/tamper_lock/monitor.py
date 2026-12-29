@@ -23,6 +23,8 @@ from .hardware import (
     kHIDPage_GenericDesktop,
 )
 
+__all__ = ["run_physical_idle"]
+
 _kHIDPage_KeyboardOrKeypad = 0x07
 _kHIDPage_Button = 0x09
 _kHIDPage_Consumer = 0x0C
