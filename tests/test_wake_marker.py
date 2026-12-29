@@ -61,6 +61,19 @@ class WakeMarkerTests(unittest.TestCase):
         self.calls.panel.assert_called_once_with("wake", 101)
         self.assertEqual(self.marker.read_bytes(), b"")
 
+    def test_ddc_cannot_start_wake_while_the_marker_still_owes_a_lock(self):
+        self.marker.write_bytes(b"\0")
+        with self.assertRaisesRegex(OSError, "before requesting the session lock"):
+            ddc.launch_ddc("wake")
+        self.spawn.assert_not_called()
+        self.calls.panel.assert_not_called()
+        self.assertEqual(self.marker.read_bytes(), b"\0")
+
+        ddc.note_session_locked()
+        ddc.complete_wake()
+        self.calls.panel.assert_called_once_with("wake", 101)
+        self.assertEqual(self.marker.read_bytes(), b"")
+
     def test_pending_wake_retries_when_a_dark_reconnect_is_not_online(self):
         clock = self.enterContext(patch.object(guard.time, "monotonic"))
         for online, recovered_at in ((0, 140), (1, 121)):

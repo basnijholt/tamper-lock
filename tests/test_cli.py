@@ -260,6 +260,27 @@ class CLITests(unittest.TestCase):
             self.assertIn(message, out)
             self.assertFalse(self.plist.exists())
 
+    def test_bootstrap_failure_does_not_unload_a_job_registered_by_another_manager(self):
+        foreign = self.home / "foreign.plist"
+        foreign.write_bytes(b"external configuration")
+        self.bootstrap_error = True
+
+        def register_foreign_job(*args):
+            result = self.launchctl(*args)
+            if args[0] == "bootstrap":
+                self.job_path = str(foreign)
+            return result
+
+        with patch.object(service, "_launchctl", side_effect=register_foreign_job):
+            code, output = self.invoke("install")
+        self.assertNotEqual(code, 0)
+        self.assertIn("Bootstrap failed", output)
+        self.assertIn("different or unknown path", output)
+        self.assertFalse(self.plist.exists())
+        self.assertEqual(self.job_path, str(foreign))
+        self.assertNotIn("bootout", [args[0] for args in self.calls])
+        self.assertEqual(foreign.read_bytes(), b"external configuration")
+
     def test_bootstrap_timeout_after_acceptance_waits_for_our_job_to_unload(self):
         self.bootstrap_timeout = True
         self.defer_bootout(0)

@@ -245,6 +245,7 @@ class PhysicalIdleTests(IdleFixture, unittest.TestCase):
 
         def video_at_threshold(*_args, **_kwargs):
             self.samples.assert_called_with(1600)
+            self.idle.sample.start.assert_called_once_with()
             return agents + b"\n" + video
 
         self.pmset.side_effect = video_at_threshold
