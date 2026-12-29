@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="https://tamper-lock.nijho.lt/assets/logo.svg" width="104" height="104" alt="Tamper Lock logo">
+  <img src="https://raw.githubusercontent.com/basnijholt/tamper-lock/main/docs/assets/logo.svg" width="104" height="104" alt="Tamper Lock logo">
 </p>
 
 <h1 align="center">Tamper Lock</h1>

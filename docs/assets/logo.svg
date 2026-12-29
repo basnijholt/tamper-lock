@@ -1,46 +1,77 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" role="img" aria-labelledby="title desc">
   <title id="title">Tamper Lock</title>
-  <desc id="desc">A dark Mac display with a mint-lit edge and a small golden touch point.</desc>
+  <desc id="desc">An open silver laptop shows an unlocked padlock. When motion is enabled, an amber tap on the trackpad closes the shackle.</desc>
   <defs>
-    <linearGradient id="tile" x2="1" y2="1">
-      <stop stop-color="#16283e"/>
-      <stop offset="1" stop-color="#080e1b"/>
+    <linearGradient id="rim" x2="1" y2="1">
+      <stop stop-color="#e3e9f0"/>
+      <stop offset=".48" stop-color="#8995a5"/>
+      <stop offset="1" stop-color="#526071"/>
     </linearGradient>
-    <linearGradient id="case" x2="0" y2="1">
-      <stop stop-color="#283d53"/>
-      <stop offset="1" stop-color="#17273a"/>
+    <radialGradient id="screen" cx=".43" cy=".36" r=".76">
+      <stop stop-color="#29394b"/>
+      <stop offset="1" stop-color="#101720"/>
+    </radialGradient>
+    <linearGradient id="deck" x2="0" y2="1">
+      <stop stop-color="#8390a1"/>
+      <stop offset=".3" stop-color="#b5bfcb"/>
+      <stop offset="1" stop-color="#dce2e9"/>
     </linearGradient>
-    <linearGradient id="glass" x2="1" y2="1">
-      <stop stop-color="#121f31"/>
-      <stop offset="1" stop-color="#070e1b"/>
+    <linearGradient id="lip" x2="0" y2="1">
+      <stop stop-color="#a3aebe"/>
+      <stop offset="1" stop-color="#475465"/>
     </linearGradient>
-    <linearGradient id="edge" x2="1" y2="1">
-      <stop stop-color="#b3ffe4"/>
-      <stop offset=".55" stop-color="#77ebd7"/>
-      <stop offset="1" stop-color="#438fbb"/>
+    <linearGradient id="lock" x2="0" y2="1">
+      <stop stop-color="#fbf8f0"/>
+      <stop offset="1" stop-color="#cdd9e6"/>
     </linearGradient>
   </defs>
   <style>
     @media (prefers-reduced-motion: no-preference) {
-      .ripple {
-        transform-origin: 95px 66px;
-        animation: touch 7s ease-out infinite;
+      .shackle {
+        transform-origin: 72px 54px;
+        animation: close 6.6s ease-in-out infinite;
       }
-      @keyframes touch {
-        0%, 75%, 96%, 100% { opacity: 0; transform: scale(.75); }
-        79% { opacity: .65; }
-        96%, 100% { transform: scale(2.6); }
+      .lock { animation: reset 6.6s ease-in-out infinite; }
+      .tap { animation: tap 6.6s ease-out infinite; }
+      .ripple {
+        transform-origin: 64px 101.25px;
+        animation: ripple 6.6s ease-out infinite;
+      }
+      @keyframes close {
+        0%, 31%, 88%, 100% { transform: rotate(34deg); }
+        36%, 86% { transform: rotate(0deg); }
+      }
+      @keyframes reset {
+        0%, 80%, 98%, 100% { opacity: 1; }
+        86%, 90% { opacity: 0; }
+      }
+      @keyframes tap {
+        0%, 28% { opacity: 0; transform: translateY(-5px); }
+        31%, 38% { opacity: 1; transform: translateY(0); }
+        46%, 100% { opacity: 0; transform: translateY(0); }
+      }
+      @keyframes ripple {
+        0%, 31% { opacity: 0; transform: scale(.65); }
+        32% { opacity: .9; transform: scale(.85); }
+        43%, 100% { opacity: 0; transform: scale(1.55); }
       }
     }
   </style>
-  <rect x="1" y="1" width="126" height="126" rx="28" fill="url(#tile)" stroke="#354b65" stroke-width="2"/>
-  <ellipse cx="64" cy="104" rx="35" ry="4" fill="#080f1c"/>
-  <path d="M54 85h20l3 12 10 4v3H41v-3l10-4z" fill="url(#case)" stroke="#7694aa" stroke-width="2" stroke-linejoin="round"/>
-  <rect x="18" y="25" width="92" height="63" rx="9" fill="url(#case)" stroke="url(#edge)" stroke-width="3.5"/>
-  <rect x="24" y="31" width="80" height="46" rx="4" fill="url(#glass)"/>
-  <path d="M30 32h68m5 5v33" fill="none" stroke="#8eece0" stroke-opacity=".27" stroke-width="1.5" stroke-linecap="round"/>
-  <path d="M60 82h8" stroke="#96b5c6" stroke-width="1.5" stroke-linecap="round"/>
-  <circle cx="95" cy="66" r="6.25" fill="none" stroke="#ffc87a" stroke-opacity=".28" stroke-width="1.25"/>
-  <circle class="ripple" cx="95" cy="66" r="5.75" fill="none" stroke="#ffc87a" stroke-width="1.5" opacity="0"/>
-  <circle cx="95" cy="66" r="3.5" fill="#ffcc85"/>
+  <rect x="12.5" y="17.5" width="103" height="73" rx="7.5" fill="url(#rim)" stroke="#515e6e" stroke-width="1.2"/>
+  <rect x="16.5" y="22" width="95" height="62.5" rx="4.5" fill="url(#screen)" stroke="#131b25"/>
+  <path d="M21 22.75h59L43 83.75H21a3.75 3.75 0 0 1-3.75-3.75V26.5A3.75 3.75 0 0 1 21 22.75z" fill="#d8e7fa" opacity=".06"/>
+  <circle cx="64" cy="19.85" r=".85" fill="#2b3848"/>
+  <g class="lock">
+    <path class="shackle" d="M55.5 54V44a8.25 8.25 0 0 1 16.5 0v10" transform="rotate(34 72 54)" fill="none" stroke="#edf2f7" stroke-width="4.75" stroke-linecap="round"/>
+    <rect x="49" y="52" width="30" height="21" rx="4.5" fill="url(#lock)"/>
+    <path d="M64 57a2.7 2.7 0 0 1 1.2 5.1l.6 4.4h-3.6l.6-4.4A2.7 2.7 0 0 1 64 57z" fill="#253347"/>
+  </g>
+  <path d="M3 104h122v1.5c0 3.2-5.5 5.5-12 5.5H15c-6.5 0-12-2.3-12-5.5z" fill="url(#lip)" stroke="#515e6e" stroke-width="1.2"/>
+  <path d="M15 88h98l12 16q.7 1.5-1 1.5H4q-1.7 0-1-1.5z" fill="url(#deck)" stroke="#515e6e" stroke-width="1.2" stroke-linejoin="round"/>
+  <path d="M6 104.7h116" stroke="#f1f5fa" stroke-opacity=".72" stroke-linecap="round"/>
+  <path d="M23 90.5h82l4 6.5H19z" fill="#374454" stroke="#697688" stroke-linejoin="round"/>
+  <path d="M25 92.65h78m-80 2.2h82" fill="none" stroke="#acb9cb" stroke-opacity=".68" stroke-width="1.1" stroke-dasharray="4 2"/>
+  <path d="M53 98.6h22l1.5 5.35h-25z" fill="#a3afbf" stroke="#727f91" stroke-width=".85" stroke-linejoin="round"/>
+  <circle class="ripple" cx="64" cy="101.25" r="4.25" fill="none" stroke="#be682b" stroke-width="1.4" opacity="0"/>
+  <circle class="tap" cx="64" cy="101.25" r="2.8" fill="#ffd389" stroke="#8c491c" stroke-width="1.15" opacity="0"/>
 </svg>
