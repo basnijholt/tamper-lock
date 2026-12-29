@@ -43,6 +43,20 @@ class Settings:
     dell_standby: bool = False
 
 
+def _idle_thresholds(elapsed: float, seconds: int, *, allow_hold: bool) -> tuple[bool, bool]:
+    """Return when a sweep is due and whether the full idle threshold has passed."""
+    full_idle = elapsed >= seconds
+    # When we can hold off auto-lock, start sampling early enough to acquire the hold.
+    return (elapsed * 2 >= seconds if allow_hold else full_idle), full_idle
+
+
+def _sampled_display_count_on_ac(sample: HardwareState | None) -> int | None:
+    """An unknown display list or unconfirmed AC cannot qualify either kind of hold."""
+    if sample is None or not sample.ac_connected or sample.external_displays is None:
+        return None
+    return len(sample.external_displays)
+
+
 def _lock_screen() -> None:
     login = "/System/Library/PrivateFrameworks/login.framework/Versions/Current/login"
     try:
@@ -380,63 +394,68 @@ class PhysicalIdle:
                 if self.poll_lid(self.lid, now, closed=closed, docked=bool(external)):
                     self.hold.poll_ddc(external)
                     return
-        # The hold must start before macOS locks.
-        early_idle = elapsed * 2 >= self.settings.idle_seconds
-        full_idle = elapsed >= self.settings.idle_seconds
-        eligible_idle = early_idle if allow_hold else full_idle
-        eligible = unlocked is True and eligible_idle
-        if not eligible:
+        sweep_due, full_idle = _idle_thresholds(
+            elapsed, self.settings.idle_seconds, allow_hold=allow_hold
+        )
+        sweeping = unlocked is True and sweep_due
+        if not sweeping:
             # An unreadable console pauses polling and retires the sweep, but is not a lock.
             self.invalidate_hardware(keep_baseline=unlocked is None)
-        curr = self.take_usable_sample(now)
-        displays = curr.external_displays if curr is not None else None
-        known_displays = self.hardware.external_displays if self.hardware is not None else None
-        changed = displays is not None and known_displays not in (None, displays)
-        stop = curr is not None and self.apply_sample(curr, now, full_idle)
-        # Start the next hardware read before the playback check, which blocks this loop.
-        if eligible and not stop and self.sample is None:
-            self.sample = _HardwareSample(now)
-            self.sample.start()
-        if stop or changed or self.was_locked or external != 1 or not eligible_idle:
+        curr, stopped, displays_changed = self._poll_sample(
+            now, sweeping=sweeping, full_idle=full_idle
+        )
+
+        if stopped or displays_changed or self.was_locked or external != 1 or not sweep_due:
             if self.hold.probed:
-                if external not in (None, 1) and not stop and unlocked and full_idle:
+                if external not in (None, 1) and not stopped and unlocked and full_idle:
                     self.lock_for_hardware(
                         now,
                         "external display attached" if external else "external display detached",
                     )
                 self.hold.release()
             self.hold.probed = None
-        single = bool(
-            eligible
-            and not stop
+        sampled_count = _sampled_display_count_on_ac(curr)
+        single = (
+            sweeping
+            and not stopped
             and allow_hold
             and external == 1
             and self.lid is not None
             and self.lid.awake is not False
-            and displays
-            and len(displays) == 1
-            and curr is not None
-            and curr.ac_connected
+            and sampled_count == 1
         )
         self.hold.poll_ddc(external, single=single)
+
         # Keep the undocked restore on the next poll, behind the lock screen.
-        if not stop and (not closed or external) and not self.closed_unattended:
-            if not allow_hold or not early_idle or self.was_locked:
-                self.hold.release()
-            else:
-                undocked = (
-                    curr
-                    and curr.ac_connected
-                    and curr.lid_closed is False
-                    and displays == frozenset()
-                )
-                confirmed = (single and self.hold.probed) or (not closed and undocked)
-                self.hold.poll(
-                    now,
-                    confirmed=bool(confirmed),
-                    dim_due=full_idle,
-                    closed=closed is True,
-                )
+        if stopped or (closed and not external) or self.closed_unattended:
+            return
+        if not (allow_hold and sweep_due) or self.was_locked:
+            self.hold.release()
+            return
+        undocked = (
+            not closed and sampled_count == 0 and curr is not None and curr.lid_closed is False
+        )
+        self.hold.poll(
+            now,
+            confirmed=(single and self.hold.probed is True) or undocked,
+            dim_due=full_idle,
+            closed=closed is True,
+        )
+
+    def _poll_sample(
+        self, now: float, *, sweeping: bool, full_idle: bool
+    ) -> tuple[HardwareState | None, bool, bool]:
+        curr = self.take_usable_sample(now)
+        # Compare display IDs before applying a sample replaces the baseline.
+        displays = curr.external_displays if curr is not None else None
+        known_displays = self.hardware.external_displays if self.hardware is not None else None
+        displays_changed = displays is not None and known_displays not in (None, displays)
+        stopped = curr is not None and self.apply_sample(curr, now, full_idle)
+        # Start the next hardware read before the playback check, which blocks this loop.
+        if sweeping and not stopped and self.sample is None:
+            self.sample = _HardwareSample(now)
+            self.sample.start()
+        return curr, stopped, displays_changed
 
     def poll_lid(self, lid: LidControl, now: float, *, closed: bool | None, docked: bool) -> bool:
         """Follow the lid and power, returning True if this poll locked the session."""

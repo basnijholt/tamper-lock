@@ -9,8 +9,40 @@ from unittest.mock import call, patch
 
 from guard_fixtures import IdleFixture, isolate_marker
 
-from tamper_lock import cli, monitor
+from tamper_lock import cli, hardware, monitor
 from tamper_lock import guard as tamper_lock
+
+
+class PollDecisionTests(unittest.TestCase):
+    def setUp(self):
+        isolate_marker(self)
+
+    def test_hardware_sweep_starts_at_half_idle_only_when_the_hold_is_allowed(self):
+        for elapsed, hold, expected in (
+            (300.49, True, (False, False)),
+            (300.50, True, (True, False)),
+            (600.99, False, (False, False)),
+            (601, False, (True, True)),
+            (601, True, (True, True)),
+        ):
+            with self.subTest(elapsed=elapsed, allow_hold=hold):
+                self.assertEqual(
+                    tamper_lock._idle_thresholds(elapsed, 601, allow_hold=hold), expected
+                )
+
+    def test_display_sample_needs_confirmed_ac_and_a_known_count(self):
+        powered = hardware.HardwareState(False, False, True, external_displays=frozenset({7}))
+        for sample, count in (
+            (None, None),
+            (replace(powered, ac_connected=None), None),
+            (replace(powered, ac_connected=False), None),
+            (replace(powered, external_displays=None), None),
+            (replace(powered, external_displays=frozenset()), 0),
+            (powered, 1),
+            (replace(powered, external_displays=frozenset({7, 8})), 2),
+        ):
+            with self.subTest(sample=sample):
+                self.assertEqual(tamper_lock._sampled_display_count_on_ac(sample), count)
 
 
 class PhysicalIdleTests(IdleFixture, unittest.TestCase):
