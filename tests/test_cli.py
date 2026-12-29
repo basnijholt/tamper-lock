@@ -1,0 +1,230 @@
+"""Exercise the public parser and lifecycle without a real launchd or guard."""
+
+import io
+import os
+import plistlib
+import subprocess
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from unittest.mock import patch
+
+from tamper_lock import cli, service
+
+
+class CLITests(unittest.TestCase):
+    def setUp(self):
+        self.home = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(Path, "home", return_value=self.home))
+        self.enterContext(patch.object(sys, "platform", "darwin"))
+        self.enterContext(patch.object(service.os, "geteuid", return_value=501))
+        self.enterContext(patch.object(service, "_SYSTEM_AGENTS", (self.home / "external",)))
+        self.plist = self.home / "Library/LaunchAgents/tamper-lock.plist"
+        self.foreign = self.home / "external/org.nixos.tamper-lock.plist"
+        self.job_path, self.pid = None, None
+        self.calls = []
+        self.bootstrap_error = self.bootout_error = self.no_gui = False
+        self.enterContext(patch.object(service, "_launchctl", side_effect=self.launchctl))
+        self.enterContext(patch.object(service, "check_persistent_python"))
+        self.guard = self.enterContext(
+            patch("tamper_lock.monitor.run_physical_idle", return_value=0)
+        )
+        self.recover = self.enterContext(patch("tamper_lock.guard.restore_after_uninstall"))
+
+    def launchctl(self, *args):
+        self.calls.append(args)
+        rc, out, err = 0, "", ""
+        if args[0] == "print":
+            if self.no_gui:
+                rc, err = 125, "Could not find domain for"
+            elif self.job_path is None:
+                rc, err = 113, 'Could not find service "org.nixos.tamper-lock"'
+            else:
+                out = f"job = {{\n\tpath = {self.job_path}\n"
+                if self.pid is not None:
+                    out += f"\tpid = {self.pid}\n"
+        elif args[0] == "bootstrap":
+            if self.bootstrap_error:
+                rc, err = 5, "Bootstrap failed"
+            else:
+                self.job_path = args[-1]
+        elif args[0] == "bootout":
+            if self.bootout_error:
+                rc, err = 5, "Boot-out failed"
+            else:
+                self.job_path = None
+        return subprocess.CompletedProcess(args, rc, out, err)
+
+    def invoke(self, *args):
+        out = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(out):
+            code = cli.main(list(args))
+        return code, out.getvalue()
+
+    def test_run_shares_flags_with_installed_agent_and_keeps_python_spelling(self):
+        flags = ("--idle-seconds", "21", "--battery-grace-seconds", "0", "--dell-standby")
+        self.assertEqual(self.invoke("run", *flags)[0], 0)
+        idle = self.guard.call_args.args[0]
+        self.assertEqual((idle.settings.idle_seconds, idle.settings.battery_grace_seconds), (21, 0))
+        self.assertTrue(idle.settings.dell_standby)
+        self.assertFalse(self.guard.call_args.kwargs["managed"])
+        interpreter = str(self.home / "durable venv/bin/python")
+        with patch.object(sys, "executable", interpreter):
+            self.assertEqual(self.invoke("install", *flags)[0], 0)
+        record = plistlib.loads(self.plist.read_bytes())
+        self.assertEqual(record["Label"], "org.nixos.tamper-lock")
+        self.assertEqual(record["LimitLoadToSessionType"], "Aqua")
+        self.assertEqual(
+            record["ProgramArguments"], [interpreter, "-I", "-m", "tamper_lock", "run", *flags]
+        )
+        self.assertTrue(record["KeepAlive"])
+
+    def test_invalid_options_fail_before_doing_work(self):
+        for args in (
+            ("run", "--idle-seconds", "0"),
+            ("install", "--battery-grace-seconds", "-1"),
+            ("install", "--dry-run"),
+        ):
+            with (
+                self.subTest(args=args),
+                redirect_stderr(io.StringIO()),
+                self.assertRaises(SystemExit) as exc,
+            ):
+                cli.main(list(args))
+            self.assertEqual(exc.exception.code, 2)
+        self.assertEqual(self.calls, [])
+        self.guard.assert_not_called()
+
+    def test_status_distinguishes_missing_unloaded_loaded_and_running(self):
+        self.assertIn("Not configured", self.invoke("status")[1])
+        self.assertEqual(self.invoke("install")[0], 0)
+        path, self.job_path = self.job_path, None
+        self.assertIn("not loaded", self.invoke("status")[1])
+        self.job_path = path
+        self.assertIn("loaded, not running", self.invoke("status")[1])
+        self.pid = 123
+        self.assertIn("running (PID 123)", self.invoke("status")[1])
+
+    def test_conflicting_owners_are_not_touched(self):
+        for configured, loaded in ((True, False), (False, True)):
+            with self.subTest(configured=configured, loaded=loaded):
+                if configured:
+                    self.foreign.parent.mkdir()
+                    self.foreign.symlink_to(self.home / "missing")
+                self.job_path = str(self.foreign) if loaded else None
+                for cmd in ("install", "run", "uninstall"):
+                    self.assertNotEqual(self.invoke(cmd)[0], 0)
+                self.assertNotIn("bootstrap", [call[0] for call in self.calls])
+                self.assertNotIn("bootout", [call[0] for call in self.calls])
+                if configured:
+                    self.assertTrue(self.foreign.is_symlink())
+                    self.foreign.unlink()
+        self.guard.assert_not_called()
+        self.recover.assert_not_called()
+
+    def test_existing_unknown_file_is_not_taken_over(self):
+        self.plist.parent.mkdir(parents=True)
+        self.plist.write_text("user data")
+        for command in ("install", "run", "uninstall"):
+            self.assertNotEqual(self.invoke(command)[0], 0)
+        self.assertEqual(self.plist.read_text(), "user data")
+
+    def test_managed_pid_runs_but_foreground_and_second_live_loop_are_refused(self):
+        self.job_path = str(self.foreign)
+        self.pid = 123
+        self.assertNotEqual(self.invoke("run")[0], 0)
+        self.pid = os.getpid()
+        self.assertEqual(self.invoke("run")[0], 0)
+        self.assertTrue(self.guard.call_args.kwargs["managed"])
+        self.job_path, self.pid = None, None
+        self.assertEqual(self.invoke("install")[0], 0)
+        self.pid = os.getpid()
+        with patch.dict(os.environ, {"TAMPER_LOCK_OWNER": "tamper-lock-cli-v1"}):
+            self.assertEqual(self.invoke("run")[0], 0)
+        self.assertTrue(self.guard.call_args.kwargs["managed"])
+        self.assertEqual(self.invoke("uninstall")[0], 0)
+        self.guard.reset_mock()
+        self.job_path, self.pid = None, None
+        with service.live_guard():
+            self.assertNotEqual(self.invoke("run")[0], 0)
+            self.assertNotEqual(self.invoke("install")[0], 0)
+        self.guard.assert_not_called()
+
+    def test_orphaned_cli_job_cannot_start_the_guard(self):
+        self.job_path, self.pid = str(self.plist), os.getpid()
+        with patch.dict(os.environ, {"TAMPER_LOCK_OWNER": "tamper-lock-cli-v1"}):
+            self.assertNotEqual(self.invoke("run")[0], 0)
+        self.guard.assert_not_called()
+
+    def test_dry_run_does_not_touch_launchd_or_acquire_live_guard_lock(self):
+        with patch.object(service, "live_guard", side_effect=AssertionError):
+            self.assertEqual(self.invoke("run", "--dry-run")[0], 0)
+        self.assertTrue(self.guard.call_args.args[0].dry_run)
+        self.assertEqual(self.calls, [])
+
+    def test_live_run_needs_aqua_but_dry_run_and_status_do_not(self):
+        self.no_gui = True
+        self.assertNotEqual(self.invoke("run")[0], 0)
+        self.guard.assert_not_called()
+        self.assertEqual(self.invoke("status")[0], 0)
+        self.assertEqual(self.invoke("run", "--dry-run")[0], 0)
+
+    def test_bootstrap_failure_and_missing_gui_do_not_leave_config(self):
+        for no_gui, message in ((True, "Aqua"), (False, "Bootstrap failed")):
+            self.no_gui, self.bootstrap_error = no_gui, not no_gui
+            code, out = self.invoke("install")
+            self.assertNotEqual(code, 0)
+            self.assertIn(message, out)
+            self.assertFalse(self.plist.exists())
+
+    def test_bootstrap_timeout_after_acceptance_unloads_our_job(self):
+        def accept_then_time_out(*args):
+            result = self.launchctl(*args)
+            if args[0] == "bootstrap":
+                raise subprocess.TimeoutExpired(args, 15)
+            return result
+
+        service._launchctl.side_effect = accept_then_time_out
+        self.assertNotEqual(self.invoke("install")[0], 0)
+        self.assertFalse(self.plist.exists())
+        self.assertIsNone(self.job_path)
+        self.recover.assert_not_called()
+
+    def test_install_refuses_log_symlink_without_touching_target(self):
+        log = self.home / "Library/Logs/tamper-lock.log"
+        log.parent.mkdir(parents=True)
+        target = self.home / "user-file"
+        target.write_text("original")
+        log.symlink_to(target)
+        self.assertNotEqual(self.invoke("install")[0], 0)
+        self.assertTrue(log.is_symlink())
+        self.assertEqual(target.read_text(), "original")
+        self.assertFalse(self.plist.exists())
+
+    def test_failed_power_cleanup_does_not_reenable_service_at_login(self):
+        self.assertEqual(self.invoke("install")[0], 0)
+        self.recover.side_effect = OSError("Could not restore lid sleep")
+        code, output = self.invoke("uninstall")
+        self.assertNotEqual(code, 0)
+        self.assertIn("Could not restore lid sleep", output)
+        self.assertFalse(self.plist.exists())
+        self.assertIsNone(self.job_path)
+
+    def test_uninstall_stops_before_cleanup_and_preserves_log(self):
+        self.assertEqual(self.invoke("install")[0], 0)
+        log = self.home / "Library/Logs/tamper-lock.log"
+        log.write_text("old log")
+        self.bootout_error = True
+        self.assertNotEqual(self.invoke("uninstall")[0], 0)
+        self.assertTrue(self.plist.exists())
+        self.recover.assert_not_called()
+        self.bootout_error = False
+        self.assertEqual(self.invoke("uninstall")[0], 0)
+        self.recover.assert_called_once_with()
+        self.assertIsNone(self.job_path)
+        self.assertFalse(self.plist.exists())
+        self.assertEqual(log.read_text(), "old log")
+        self.assertEqual(self.invoke("uninstall")[0], 0)
+        self.recover.assert_called_once_with()

@@ -1,3 +1,38 @@
+[build-system]
+requires = ["hatchling>=1.27,<2"]
+build-backend = "hatchling.build"
+
+[project]
+name = "tamper-lock"
+version = "0.1.0"
+description = "A reactive macOS guard for unattended desktop sessions"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Bas Nijholt" }]
+classifiers = [
+    "Environment :: Console",
+    "Operating System :: MacOS :: MacOS X",
+    "Programming Language :: Python :: 3 :: Only",
+]
+dependencies = []
+
+[project.scripts]
+tamper-lock = "tamper_lock.cli:main"
+
+[dependency-groups]
+dev = ["privata>=0.10", "ruff>=0.17.8", "ty>=0.0.1"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/tamper_lock"]
+
+[tool.hatch.build.targets.sdist]
+include = ["/src", "/tests", "/docs/usage.md", "/LICENSE", "/README.md", "/pyproject.toml", "/uv.lock"]
+
+[tool.ty.environment]
+python-version = "3.11"
+
 [tool.ruff]
 target-version = "py311"
 line-length = 100

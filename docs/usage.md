@@ -1,0 +1,88 @@
+# Running Tamper Lock on macOS
+
+## Before running it live
+
+Use a local Aqua login session and a persistent Python 3.11+ environment, such as the dedicated venv in the [quick start](../README.md#try-it).
+Do not use `sudo`, a temporary `uvx` or pipx run environment, or a disposable build checkout as the service's interpreter.
+The installer checks that the exact interpreter can import the package in isolation, but cannot guarantee you will not later move or delete it.
+
+Start with `tamper-lock run --dry-run` in the logged-in session and stop it with Ctrl-C.
+It reads hardware and may listen for physical input; it does not lock, create power assertions, change brightness or lid sleep, or send monitor commands.
+It also leaves any pending monitor wake intact.
+Dry-run messages are hypothetical and do not confirm that the live macOS APIs will succeed.
+
+Tamper Lock checks for Input Monitoring but never requests or grants it.
+If you choose to enable it, add the Python executable named in the warning in **System Settings → Privacy & Security → Input Monitoring**, then restart the guard.
+A foreground run may be attributed to the terminal, so check again in the service log after installing.
+No service mode signs in, unlocks, changes native idle-lock preferences, or bypasses FileVault.
+
+## Foreground or service, not both
+
+```sh
+tamper-lock run --idle-seconds 600 --battery-grace-seconds 120
+```
+
+Stop a live foreground run with Ctrl-C or SIGTERM; it attempts to restore brightness and allow normal lid sleep, locking first if the lid is closed or its state is unknown.
+To run at GUI login instead, stop the foreground process and use:
+
+```sh
+tamper-lock install --idle-seconds 600 --battery-grace-seconds 120
+tamper-lock status
+```
+
+The installer creates `~/Library/LaunchAgents/tamper-lock.plist` with launchd label `org.nixos.tamper-lock` and logs to `~/Library/Logs/tamper-lock.log`.
+It refuses to replace an existing job or file; if nix-darwin owns the service, use nix-darwin instead.
+`status` reports configuration, whether a job is loaded, and its PID if running.
+A PID is not proof that Input Monitoring or any other macOS operation works.
+
+The shared options take whole seconds: `--idle-seconds` must be positive (default `600`) and `--battery-grace-seconds` nonnegative (default `120`; `0` disables the grace period).
+If there is a supported Dell display on Thunderbolt input `0x19`, add `--dell-standby` to opt in to DDC probe and standby.
+Other displays are not supported for standby.
+Without the option, the guard never probes or starts new standby, but may still lock and wake a display left dark by an earlier run.
+
+## What to expect
+
+- On AC, the guard prevents lid sleep; a closed, undocked Mac can stay awake with its built-in panel dark.
+- If AC drops while already held closed and undocked, reconnecting power cancels the grace period; opening the lid requests a lock immediately, and expiry requests lock before allowing sleep.
+- With working input monitoring, the guard may delay auto-lock at half the idle threshold and darken supported panels at the full threshold; a detected playback wake lock defers idle dimming.
+- After the full threshold, physical input or a detected hardware change requests a lock; Bluetooth input counts, but Bluetooth device disconnects do not count by themselves.
+- If HID monitoring or the pointer tap is unavailable, the guard warns and does not hold off native auto-lock when open or docked; lid/power and hardware checks can still act, and any working input watcher can still request locks.
+- If the lock API is unavailable, display sleep is attempted instead; a dark display is **not** proof of a locked session.
+
+The underlying macOS APIs and hardware support vary, and passing a hardware check once does not make this a security boundary.
+Desktop Macs have no lid or battery to manage.
+macOS can restore lid sleep independently, for example on an external display disconnect.
+
+## Restart, upgrade, and removal
+
+A service restart on AC deliberately does not clear the closed-lid override, so the Mac stays available while launchd restarts the guard.
+To restart an installed service after changing Input Monitoring, use `launchctl kickstart -k "gui/$(id -u)/org.nixos.tamper-lock"` from the logged-in account.
+For permanent removal, open the lid if applicable, log in to Aqua, and run `tamper-lock uninstall` **before** deleting or replacing the Python environment.
+Uninstall unloads only its own job, attempts to restore normal lid sleep and recover any pending monitor wake, and leaves the log intact.
+If sleep restoration fails after removal, the service stays removed; keep the lid open and restart the Mac locally before relying on lid sleep.
+To change service options or upgrade safely, uninstall, update the package in the persistent environment, and install again with your chosen flags.
+
+If the guard was killed, manually unloaded, or uninstalled by deleting files, it might not have restored brightness or normal lid sleep.
+Use the brightness-up key or the monitor's controls to recover the display.
+Do not delete `~/.tamper-lock-ddc.lock`; its size records a pending wake that a subsequent live run can recover.
+If normal lid sleep does not return after a clean stop or uninstall, keep the lid open, secure the session, and restart the Mac locally before relying on lid sleep.
+For declarative installations, use the external manager's permanent-stop and power-reset procedure rather than this CLI's uninstall.
+
+A declarative owner can invoke the same guard directly with its pinned interpreter (add `--dell-standby` only on compatible hosts):
+
+```sh
+/absolute/path/to/python -I -S /absolute/path/to/tamper-lock/src run
+```
+
+## Hardware checklist
+
+Use a test account, save your work, and keep a local way to see and unlock the display.
+
+1. With the lid open, verify Input Monitoring warnings with `run --dry-run` and confirm the expected mouse, trackpad and keyboard activity affects the idle observation.
+2. In a live run, wait beyond the idle threshold, then touch the trackpad or a key and confirm the native lock; verify video playback is not interrupted by idle dimming.
+3. Undocked on AC, close the lid and check that the computer stays awake and dark; open it and verify the session requests a lock.
+4. With the lid closed and undocked, pull the charger: test reconnecting before expiry, opening during grace, and waiting for expiry to confirm lock then sleep.
+5. If using Dell support, verify its input and confirm standby and lock-before-wake; test the monitor's own controls as a fallback.
+6. Stop or uninstall from the logged-in session and confirm brightness and normal lid sleep return.
+
+Hosted CI checks the installed commands, launchd behavior and selected macOS API bindings; it cannot validate this physical-device checklist or privacy approval on your hardware.

@@ -1,0 +1,263 @@
+"""Per-user LaunchAgent ownership and the shared live-guard lock."""
+
+import fcntl
+import os
+import plistlib
+import re
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+from collections.abc import Generator
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+from xml.parsers.expat import ExpatError
+
+from . import guard
+
+_LABEL = "org.nixos.tamper-lock"
+_SYSTEM_AGENTS = (Path("/Library/LaunchAgents"), Path("/System/Library/LaunchAgents"))
+_OWNER_KEY = "TAMPER_LOCK_OWNER"
+_OWNER = "tamper-lock-cli-v1"
+
+
+class ServiceError(RuntimeError):
+    """An operation could not be completed safely."""
+
+
+@dataclass(frozen=True)
+class Job:
+    path: Path | None
+    pid: int | None
+
+
+def _launchctl(*args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["/bin/launchctl", *args],
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+
+
+@contextmanager
+def live_guard(*, wait: bool = False) -> Generator[None]:
+    path = Path.home() / ".tamper-lock-live.lock"
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ServiceError(f"Not a regular lock file: {path}")
+        deadline = time.monotonic() + (15 if wait else 0)
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise ServiceError(
+                        "Another live guard or service operation holds the lock"
+                    ) from None
+                time.sleep(0.1)
+        yield
+    finally:
+        os.close(fd)
+
+
+class Service:
+    def __init__(self) -> None:
+        home = Path.home()
+        self.home = home
+        self.plist = home / "Library/LaunchAgents/tamper-lock.plist"
+        self.log = home / "Library/Logs/tamper-lock.log"
+        self.domain = f"gui/{os.geteuid()}"
+        self.target = f"{self.domain}/{_LABEL}"
+
+    def configured(self) -> bool:
+        if not os.path.lexists(self.plist):
+            return False
+        if not self.plist.is_symlink() and self.plist.is_file():
+            try:
+                record = plistlib.loads(self.plist.read_bytes())
+                if (
+                    isinstance(record, dict)
+                    and record.get("Label") == _LABEL
+                    and isinstance(marker := record.get("EnvironmentVariables"), dict)
+                    and marker.get(_OWNER_KEY) == _OWNER
+                ):
+                    return True
+            except (ValueError, ExpatError, OverflowError):
+                pass
+        raise ServiceError(f"Not managed by this CLI: {self.plist}")
+
+    def external(self) -> Path | None:
+        return next(
+            (
+                path
+                for directory in (self.plist.parent, *_SYSTEM_AGENTS)
+                if os.path.lexists(path := directory / f"{_LABEL}.plist")
+            ),
+            None,
+        )
+
+    def job(self, *, require_gui: bool = False) -> Job | None:
+        result = _launchctl("print", self.target)
+        if result.returncode:
+            if "Could not find service" in result.stderr:
+                return None
+            if "Could not find domain" in result.stderr:
+                if require_gui:
+                    raise ServiceError("An Aqua login session is required; log in to the Mac first")
+                return None
+            raise ServiceError(
+                result.stderr.strip() or f"launchctl print exited {result.returncode}"
+            )
+        path = re.search(r"^\tpath = (.+)$", result.stdout, re.MULTILINE)
+        pid = re.search(r"^\tpid = ([1-9][0-9]*)$", result.stdout, re.MULTILINE)
+        return Job(Path(path[1]) if path else None, int(pid[1]) if pid else None)
+
+    def managed_run(self) -> bool:
+        job = self.job(require_gui=True)
+        if job and job.pid == os.getpid():
+            if os.environ.get(_OWNER_KEY) == _OWNER and (
+                not self.owns(job) or not self.configured()
+            ):
+                raise ServiceError(
+                    "The CLI-owned job is missing its configuration; no guard started"
+                )
+            return True  # Both launchd owners restart on SIGTERM; do not clear lid override on AC.
+        if job or self.external() or self.configured():
+            raise ServiceError(f"{_LABEL} is already configured or loaded; use its service manager")
+        return False
+
+    def owns(self, job: Job) -> bool:
+        return (
+            job.path is not None
+            and job.path.parent.resolve() / job.path.name
+            == self.plist.parent.resolve() / self.plist.name
+        )
+
+    def status(self) -> str:
+        job = self.job()
+        try:
+            owned = self.configured()
+        except ServiceError:
+            owned = False
+            configuration = f"Unrecognized configuration: {self.plist}"
+        else:
+            configuration = f"Configured: {self.plist}" if owned else "Not configured by this CLI"
+        external = self.external()
+        if external:
+            configuration += f"; externally configured: {external}"
+        if not job:
+            return f"{configuration}; not loaded."
+        origin = "CLI service" if owned and self.owns(job) else "external service"
+        state = f"running (PID {job.pid})" if job.pid else "loaded, not running"
+        return f"{configuration}; {origin} {state}. Input Monitoring is not verified."
+
+    def install(self, arguments: list[str]) -> None:
+        with live_guard():
+            if self.job(require_gui=True) or self.external() or self.configured():
+                raise ServiceError(f"{_LABEL} already configured or loaded; no changes made")
+            if self.log.is_symlink() or (os.path.lexists(self.log) and not self.log.is_file()):
+                raise ServiceError(f"Not a regular log file: {self.log}")
+            self.plist.parent.mkdir(parents=True, exist_ok=True)
+            self.log.parent.mkdir(parents=True, exist_ok=True)
+            record = plistlib.dumps(
+                {
+                    "Label": _LABEL,
+                    "LimitLoadToSessionType": "Aqua",
+                    "RunAtLoad": True,
+                    "KeepAlive": True,
+                    "ThrottleInterval": 5,
+                    "ProcessType": "Interactive",
+                    "ProgramArguments": [
+                        sys.executable,
+                        "-I",
+                        "-m",
+                        "tamper_lock",
+                        "run",
+                        *arguments,
+                    ],
+                    "StandardErrorPath": str(self.log),
+                    "EnvironmentVariables": {
+                        _OWNER_KEY: _OWNER,
+                        "HOME": str(self.home),
+                    },
+                }
+            )
+            # Publish a complete file exclusively; neither partial writes nor another file at
+            # the destination should be picked up as a job at the next login.
+            with tempfile.NamedTemporaryFile(dir=self.plist.parent) as pending:
+                pending.write(record)
+                pending.flush()
+                os.link(pending.name, self.plist)
+                try:
+                    result = _launchctl("bootstrap", self.domain, str(self.plist))
+                    if result.returncode:
+                        raise ServiceError(
+                            result.stderr.strip() or f"bootstrap exited {result.returncode}"
+                        )
+                except BaseException:
+                    self.plist.unlink()
+                    # bootstrap can time out or be interrupted after launchd accepted it.
+                    # A child cannot enter the live guard after its plist vanished.
+                    job = self.job()
+                    if job and self.owns(job):
+                        _launchctl("bootout", self.target)
+                    raise
+
+    def uninstall(self) -> bool:
+        owned = self.configured()
+        job = self.job()
+        if self.external() or (job and (not owned or not self.owns(job))):
+            raise ServiceError(f"{_LABEL} belongs to another manager; no changes made")
+        if not owned:
+            return False
+        if job:
+            result = _launchctl("bootout", self.target)
+            if result.returncode:
+                raise ServiceError(result.stderr.strip() or f"bootout exited {result.returncode}")
+        with live_guard(wait=True):
+            if self.job() or self.external():
+                raise ServiceError(
+                    f"{_LABEL} was loaded or configured during removal; no recovery attempted"
+                )
+            if self.configured():
+                self.plist.unlink()  # A failed cleanup must not reactivate the agent at next login.
+                guard.restore_after_uninstall()
+        return True
+
+
+def check_persistent_python() -> None:
+    # Reject common temporary and uv/pipx tool-cache locations, without resolving the venv's python symlink.
+    interpreter = Path(sys.executable)
+    directory = interpreter.parent.resolve()
+    temporary = (
+        Path(tempfile.gettempdir()).resolve(),
+        Path("/tmp").resolve(),
+        Path("/var/folders").resolve(),
+    )
+    if (
+        not interpreter.is_absolute()
+        or any(directory.is_relative_to(root) for root in temporary)
+        or any(part in (".cache", "Caches", "uv-cache") for part in directory.parts)
+    ):
+        raise ServiceError(
+            "Install from a persistent Python environment, not a temporary or cached tool"
+        )
+    result = subprocess.run(
+        [str(interpreter), "-I", "-c", "import tamper_lock; print(tamper_lock.__file__)"],
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    if result.returncode or Path(result.stdout.strip()).resolve() != Path(
+        __file__
+    ).resolve().with_name("__init__.py"):
+        raise ServiceError(
+            "Install the package into the persistent Python environment before installing the service"
+        )
