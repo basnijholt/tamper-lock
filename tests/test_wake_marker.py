@@ -191,6 +191,44 @@ class WakeMarkerTests(unittest.TestCase):
                 )
                 self.assertEqual(self.marker.read_bytes(), b"")
 
+    def test_uninstall_still_wakes_if_lid_setup_fails(self):
+        self.marker.write_bytes(b"\0")
+        with (
+            patch.object(hardware, "LidControl", side_effect=OSError("lid unavailable")),
+            self.assertRaisesRegex(OSError, "hardware recovery failed: lid unavailable"),
+        ):
+            guard.restore_after_uninstall()
+        self.calls.lock_screen.assert_called_once_with()
+        self.calls.panel.assert_called_once_with("wake", 101)
+        self.assertEqual(self.marker.read_bytes(), b"")
+
+    def test_stop_restores_lid_on_cancellation_failure_before_any_wake(self):
+        self.lid.on_ac.return_value = False
+        child = self.calls.child
+        child.poll.return_value = None
+        child.wait.side_effect = subprocess.TimeoutExpired("standby", 2)
+
+        def spawn(argv, **kwargs):
+            return child if argv[-2] == "standby" else self.spawn_child(argv, **kwargs)
+
+        self.spawn.side_effect = spawn
+        for mode in (guard.StopMode.RESTART, guard.StopMode.PERMANENT):
+            with self.subTest(mode=mode):
+                self.calls.reset_mock()
+                idle = guard.PhysicalIdle(dry_run=False)
+                idle.lid = self.lid
+                self.assertTrue(idle.hold.start_ddc("standby"))
+                with self.assertRaises(subprocess.TimeoutExpired):
+                    idle.stop(mode)
+                expected = [call.child.wait(timeout=2), call.lid.set_awake(False)]
+                if mode is guard.StopMode.PERMANENT:
+                    expected += [call.lock_screen(), call.panel("wake", 101)]
+                effects = ("child.wait", "lid.set_awake", "lock_screen", "panel")
+                self.assertEqual([c for c in self.calls.mock_calls if c[0] in effects], expected)
+                self.assertEqual(
+                    self.marker.read_bytes(), b"" if mode is guard.StopMode.PERMANENT else b"\0"
+                )
+
     def test_managed_restart_reaps_real_inflight_wake_before_releasing_live_guard(self):
         self.enterContext(patch.object(service, "_LIVE_LOCK", self.home / "machine.lock"))
         self.marker.write_bytes(b"\0\0")
@@ -207,10 +245,18 @@ class WakeMarkerTests(unittest.TestCase):
             self.spawn.side_effect = wedged
             self.assertTrue(idle.hold.start_ddc("wake"))
             child = idle.hold.ddc_job[1]
-            try:
-                idle.stop(permanent=False)
+
+            def no_display_on_stop(argv, **kwargs):
                 self.assertIsNotNone(child.returncode, "in-flight wake was not reaped")
-                self.spawn.assert_called_once()
+                return self.spawn_child(argv, **kwargs)
+
+            try:
+                self.spawn.side_effect = no_display_on_stop
+                self.displays.return_value = frozenset()
+                with self.assertLogs(level="WARNING") as log:
+                    idle.stop(guard.StopMode.RESTART)
+                self.assertIn("Dell wake recovery failed", log.output[0])
+                self.assertEqual(self.spawn.call_count, 2)
                 self.assertEqual(self.marker.read_bytes(), b"\0\0")
                 self.lid.set_awake.assert_not_called()
             finally:
@@ -219,6 +265,7 @@ class WakeMarkerTests(unittest.TestCase):
                     child.wait(timeout=3)
         with service.live_guard():
             self.spawn.side_effect = self.spawn_child
+            self.displays.return_value = frozenset({101})
             replacement = guard.PhysicalIdle(dry_run=False)
             self.lid.external_count.return_value = 0  # CoreGraphics need not list a dark panel.
             replacement.lid = self.lid

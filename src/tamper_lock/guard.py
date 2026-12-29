@@ -7,12 +7,23 @@ import time
 from collections.abc import Callable
 from contextlib import ExitStack, suppress
 from dataclasses import dataclass
+from enum import Enum, auto
 from threading import Thread
 
 from . import ddc, hardware
 from .ddc import launch_ddc as _launch_ddc
 
-__all__ = ["PhysicalIdle", "Settings", "restore_after_uninstall"]
+__all__ = ["PhysicalIdle", "Settings", "StopMode", "restore_after_uninstall"]
+
+_RESTART_WAKE_TIMEOUT = 4  # Allow for the helper's 2s display lookup and first wake attempt.
+
+
+class StopMode(Enum):
+    """Choose lid restoration and Dell wake ownership at shutdown."""
+
+    PERMANENT = auto()
+    RESTART = auto()
+    UNINSTALL = auto()  # The stopping agent leaves Dell recovery to the uninstaller.
 
 
 @dataclass(frozen=True)
@@ -290,19 +301,17 @@ class PhysicalIdle:
     def on_console(self) -> bool:
         return self.dry_run or hardware.is_console_user()
 
-    def stop(
-        self, *, permanent: bool, recover_wake: bool = False, wake_timeout: float | None = None
-    ) -> None:
+    def stop(self, mode: StopMode) -> None:
         with ExitStack() as cleanup:
-            if recover_wake and not self.dry_run:
+            if mode is StopMode.PERMANENT and not self.dry_run:
                 cleanup.callback(self._restore_wake)
             try:
                 self.hold.cancel_ddc()
                 # A managed stop should not start another wake unless the old helper is gone.
-                if not recover_wake and wake_timeout is not None and not self.dry_run:
-                    cleanup.callback(self._restore_wake, timeout=wake_timeout)
+                if mode is StopMode.RESTART and not self.dry_run:
+                    cleanup.callback(self._restore_wake, timeout=_RESTART_WAKE_TIMEOUT)
             finally:
-                self._restore_lid_and_hold(permanent=permanent)
+                self._restore_lid_and_hold(permanent=mode is not StopMode.RESTART)
 
     def _restore_wake(self, *, timeout: float | None = None) -> None:
         if self.on_console():
@@ -529,7 +538,7 @@ def restore_after_uninstall() -> None:
     idle = PhysicalIdle(dry_run=False)
     try:
         with ExitStack() as cleanup:
-            cleanup.callback(idle.stop, permanent=True, recover_wake=True)
+            cleanup.callback(idle.stop, StopMode.PERMANENT)
             idle.lid = hardware.LidControl(
                 ctypes.CDLL(hardware.IOKIT), ctypes.CDLL(hardware.CORE_FOUNDATION), dry_run=False
             )

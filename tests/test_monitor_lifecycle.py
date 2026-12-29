@@ -118,7 +118,7 @@ class MonitorLifecycleTests(MonitorFixture, unittest.TestCase):
                 ],
             )
 
-    def test_terminal_interrupt_or_uninstall_locks_before_restoring_brightness_on_ac(self):
+    def test_terminal_interrupt_or_uninstall_locks_before_restoring_displays_on_ac(self):
         mock_hold_apis(self.api)
         self.api.CFBooleanGetValue.return_value = True
         self.api.attach_mock(self.lock, "lock_screen")
@@ -126,23 +126,42 @@ class MonitorLifecycleTests(MonitorFixture, unittest.TestCase):
             with self.subTest(managed=managed):
                 self.api.reset_mock()
                 uninstalling = False
+                requested = Mock(side_effect=lambda: uninstalling)
 
                 def interrupt(*_args):
                     nonlocal uninstalling
+                    requested.assert_not_called()
                     uninstalling = managed
+                    ddc._DDC_LOCK.write_bytes(b"\0")
                     signal.raise_signal(signal.SIGTERM if managed else signal.SIGINT)
                     return 3
 
+                def complete_wake(*, timeout):
+                    self.assertEqual(self.lid_commands(), [(12, 1), (12, 0)])
+                    self.api.IOPMAssertionRelease.assert_called_once_with(42)
+                    self.assertEqual(ddc._DDC_LOCK.read_bytes(), b"\0\0")
+                    ddc._DDC_LOCK.write_bytes(b"")
+
                 self.api.CFRunLoopRunInMode.side_effect = interrupt
-                with self.assertRaises(SystemExit) if managed else nullcontext():
+                with (
+                    patch.object(ddc, "complete_wake", side_effect=complete_wake) as wake,
+                    self.assertRaises(SystemExit) if managed else nullcontext(),
+                ):
                     self.assertEqual(
                         monitor.run_physical_idle(
                             tamper_lock.PhysicalIdle(dry_run=False),
                             managed=managed,
-                            uninstall_requested=lambda: uninstalling,
+                            uninstall_requested=requested,
                         ),
                         0,
                     )
+                if managed:
+                    requested.assert_called_once_with()
+                    wake.assert_not_called()  # The uninstaller owns the pending wake.
+                    self.assertEqual(ddc._DDC_LOCK.read_bytes(), b"\0\0")
+                else:
+                    requested.assert_not_called()
+                    wake.assert_called_once_with(timeout=None)
                 self.assertEqual(self.lid_commands(), [(12, 1), (12, 0)])
                 names = ("lock_screen", "DisplayServicesSetBrightness", "IOConnectCallScalarMethod")
                 self.assertEqual(
@@ -276,19 +295,16 @@ class MonitorLifecycleTests(MonitorFixture, unittest.TestCase):
 
     def test_managed_sigterm_times_out_and_reaps_wake_before_replacement_retries(self):
         child = Mock(**{"poll.return_value": None})
-        child.wait.side_effect = (subprocess.TimeoutExpired("wake", 3), -signal.SIGKILL)
+        child.wait.side_effect = (subprocess.TimeoutExpired("wake", 4), -signal.SIGKILL)
         with (
             patch.object(ddc, "launch_ddc", return_value=child) as launch,
             patch.object(logging, "warning") as warn,
         ):
             self.stop_with_pending_wake()
         launch.assert_called_once_with("wake")
-        timeout = child.wait.call_args_list[0].kwargs["timeout"]
-        self.assertGreater(timeout, 0)
-        self.assertLessEqual(timeout, 5)
         self.assertEqual(
             child.method_calls,
-            [call.wait(timeout=timeout), call.poll(), call.kill(), call.wait(timeout=2)],
+            [call.wait(timeout=4), call.poll(), call.kill(), call.wait(timeout=2)],
         )
         warn.assert_called_once()
         self.assertIn("wake", str(warn.call_args).lower())

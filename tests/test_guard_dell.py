@@ -57,7 +57,9 @@ class DellHoldTests(LidFixture, unittest.TestCase):
         )
         ddc._DDC_LOCK.write_bytes(b"\0")
         self.poll_at(1000, locked=True)
-        self.idle.stop(permanent=False)
+        with patch.object(ddc, "launch_ddc") as wake:
+            self.idle.stop(tamper_lock.StopMode.PERMANENT)
+        wake.assert_not_called()
         self.assertEqual(ddc._DDC_LOCK.read_bytes(), b"\0")
         api.ddc.assert_not_called()
         self.lock.assert_not_called()
@@ -111,7 +113,9 @@ class DellHoldTests(LidFixture, unittest.TestCase):
         api.ddc.assert_not_called()
         self.idle.lid.external_count.return_value = 1
         self.poll_at(1603)  # Already unlocked again: waking the Dell must not lock a returned user.
-        self.idle.stop(permanent=False)
+        with patch.object(ddc, "launch_ddc") as wake:
+            self.idle.stop(tamper_lock.StopMode.RESTART)
+        wake.assert_not_called()  # The polling helper already confirmed the wake.
         self.assertEqual(api.method_calls[0], call.lock_screen())
         self.lock.assert_called_once()
         api.ddc.assert_called_with("wake")
@@ -143,7 +147,9 @@ class DellHoldTests(LidFixture, unittest.TestCase):
                     self.poll_at(1602)
                 expected = dark + (lit[:2] if standby is None else lit)
                 self.assertEqual([c for c in api.mock_calls if c in dark + lit], expected)
-                self.idle.stop(permanent=False)
+                with patch.object(ddc, "launch_ddc") as wake:
+                    self.idle.stop(tamper_lock.StopMode.UNINSTALL)
+                wake.assert_not_called()
 
     def test_lock_seen_only_by_worker_is_not_repeated_before_the_wake(self):
         api = self.dock_with_ddc()
@@ -246,14 +252,19 @@ class DellHoldTests(LidFixture, unittest.TestCase):
         self.input_at(1602)
         self.poll_at(1602)
         self.assertEqual(api.ddc.call_args, call("standby"))
-        with patch.object(time, "sleep") as sleep:
-            self.idle.stop(permanent=False)
+
+        def wake_after_reap(*, timeout):
+            job.kill.assert_called_once_with()
+            job.wait.assert_called_once_with(timeout=2)
+
+        with (
+            patch.object(ddc, "complete_wake", side_effect=wake_after_reap) as wake,
+            patch.object(time, "sleep") as sleep,
+        ):
+            self.idle.stop(tamper_lock.StopMode.RESTART)
         self.assertEqual(api.ddc.call_args, call("standby"))
-        job.kill.assert_called_once_with()
-        job.wait.assert_called_once_with(timeout=2)
+        wake.assert_called_once_with(timeout=4)
         sleep.assert_not_called()
-        self.poll_at(1603)
-        self.assertEqual(api.ddc.call_args, call("wake"))
 
     def test_second_core_graphics_display_prevents_standby(self):
         api = self.dock_with_ddc()

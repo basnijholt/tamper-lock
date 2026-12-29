@@ -11,7 +11,7 @@ from collections.abc import Callable, Generator
 from contextlib import ExitStack, contextmanager
 
 from . import hardware
-from .guard import PhysicalIdle
+from .guard import PhysicalIdle, StopMode
 from .hardware import (
     API_ERRORS,
     CORE_FOUNDATION,
@@ -211,7 +211,6 @@ def _watch_pointer_events(cf, current_loop, mode, on_input: Callable[[], None]) 
 _kIOHIDRequestTypeListenEvent = 1
 _kIOHIDAccessTypeGranted = 0
 _kCFRunLoopRunTimedOut = 3
-_MANAGED_WAKE_TIMEOUT = 4  # Allow for the helper's 2s display lookup and first wake attempt.
 
 
 def run_physical_idle(
@@ -234,12 +233,13 @@ def run_physical_idle(
         stopping = True
 
     def stop_guard() -> None:
-        permanent = not managed or (uninstall_requested is not None and uninstall_requested())
-        idle.stop(
-            permanent=permanent,
-            recover_wake=not managed,
-            wake_timeout=_MANAGED_WAKE_TIMEOUT if not permanent else None,
-        )
+        if not managed:
+            mode = StopMode.PERMANENT
+        elif uninstall_requested is not None and uninstall_requested():
+            mode = StopMode.UNINSTALL
+        else:
+            mode = StopMode.RESTART
+        idle.stop(mode)
 
     try:
         with ExitStack() as cleanup:
