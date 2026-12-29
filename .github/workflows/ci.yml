@@ -6,6 +6,27 @@ permissions:
   contents: read
 
 jobs:
+  quality:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
+        with:
+          version: '0.13.9'
+          python-version: '3.14'
+      - name: Run pre-commit checks
+        run: |
+          unset VIRTUAL_ENV PYTHONPATH
+          uv sync --locked --no-install-project
+          .venv/bin/prek run --all-files
+      - name: Build documentation
+        run: |
+          unset VIRTUAL_ENV PYTHONPATH
+          uv run --locked --no-default-groups --group docs zensical build --clean
+
   package:
     strategy:
       fail-fast: false
@@ -20,21 +41,15 @@ jobs:
           persist-credentials: false
       - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
         with:
+          version: '0.13.9'
           python-version: ${{ matrix.python }}
-      - name: Static checks and distribution build
-        run: |
-          unset VIRTUAL_ENV
-          uv sync --locked --no-install-project
-          .venv/bin/ruff check src tests
-          .venv/bin/ruff format --check src tests
-          .venv/bin/ty check src
-          .venv/bin/privata src
-          uv build
-      - name: Test installed wheel outside the checkout
+      - name: Build distributions and test the isolated wheel
         run: |
           unset VIRTUAL_ENV PYTHONPATH RUNNER_ENVIRONMENT
           checkout="$PWD"
           scratch=$(mktemp -d)
+          uv sync --locked --no-default-groups --no-install-project
+          uv build --python .venv/bin/python
           uv venv --python "$checkout/.venv/bin/python" "$scratch/.venv"
           uv pip install --python "$scratch/.venv/bin/python" --no-deps "$checkout"/dist/*.whl
           cd "$scratch"
@@ -51,12 +66,16 @@ jobs:
           persist-credentials: false
       - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
         with:
-          python-version: '3.13'
+          version: '0.13.9'
+          python-version: '3.14'
       - name: Check real APIs and installed CLI in disposable Aqua session
         run: |
           unset VIRTUAL_ENV PYTHONPATH
+          checkout="$PWD"
+          scratch=$(mktemp -d)
           uv build --wheel
           uv venv .venv
           uv pip install --python .venv/bin/python --no-deps dist/*.whl
-          test_home=$(mktemp -d)
-          HOME="$test_home" .venv/bin/python -B tests/hosted_macos.py
+          cd "$scratch"
+          mkdir home
+          HOME="$scratch/home" "$checkout/.venv/bin/python" -B "$checkout/tests/hosted_macos.py"

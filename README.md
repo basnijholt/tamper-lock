@@ -1,29 +1,64 @@
-# Tamper Lock
+<p align="center">
+  <img src="docs/assets/logo.svg" width="104" height="104" alt="Tamper Lock logo">
+</p>
 
-Tamper Lock keeps an existing macOS desktop session available to automation while making its screen dark, then requests the native lock on returning physical input or hardware changes.
-It is **reactive, not a security boundary**: an input or frame can get through, hardware changes can be missed, and a crash or lost permission can leave the desktop exposed.
-If you need the session secured, lock it normally.
+<h1 align="center">Tamper Lock</h1>
+
+<p align="center">Keep a Mac available to automation with the screen dark.</p>
+
+<p align="center">
+  <a href="https://github.com/basnijholt/tamper-lock/actions/workflows/ci.yml"><img src="https://github.com/basnijholt/tamper-lock/actions/workflows/ci.yml/badge.svg" alt="CI status"></a>
+  <a href="docs/getting-started.md"><img src="https://img.shields.io/badge/Python-3.11%2B-3776ab?logo=python&amp;logoColor=white" alt="Python 3.11+"></a>
+  <a href="docs/usage.md"><img src="https://img.shields.io/badge/platform-macOS-202c3d?logo=apple&amp;logoColor=white" alt="macOS"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-0f766e" alt="MIT license"></a>
+</p>
+
+<p align="center">
+  <a href="docs/index.md">Docs</a> ·
+  <a href="docs/usage.md">Usage &amp; recovery</a> ·
+  <a href="docs/cli-reference.md">CLI reference</a> ·
+  <a href="docs/development.md">Development</a>
+</p>
+
+Tamper Lock watches an existing macOS desktop session and requests the native lock when it detects renewed physical input or certain hardware changes.
+
+> [!WARNING]
+> Tamper Lock is **reactive, not a security boundary**.
+> An input or frame can get through, hardware changes can be missed, and a crash or lost permission can leave the desktop exposed.
+> If you need the session secured, lock it normally.
 
 ## Try it
 
-On macOS, install the package into a dedicated, persistent Python 3.11+ environment from a checkout:
+On macOS, install from GitHub with [uv](https://docs.astral.sh/uv/) as the logged-in user, without `sudo`.
+This installs a persistent tool, not a temporary `uvx` environment.
 
 ```sh
-python3 -m venv "$HOME/.local/share/tamper-lock/venv"
-"$HOME/.local/share/tamper-lock/venv/bin/python" -m pip install .
-PATH="$HOME/.local/share/tamper-lock/venv/bin:$PATH"
+uv tool install --python 3.14 'git+https://github.com/basnijholt/tamper-lock.git'
+uv tool update-shell
+```
+
+Open a new terminal so the updated `PATH` takes effect, then start in observation mode:
+
+```sh
 tamper-lock run --dry-run
 ```
 
-Dry-run does not change lock, power, brightness or monitor state.
-Stop it with Ctrl-C, then read the [user guide](docs/usage.md) before running the live guard or installing its LaunchAgent.
+Dry-run observes without changing lock, power, brightness or monitor state.
+Stop it with Ctrl-C, then read [Usage & recovery](docs/usage.md) before running live or installing the LaunchAgent.
+See [Getting started](docs/getting-started.md) to use a dedicated Python 3.11+ venv instead.
 
-- `tamper-lock run` starts the live guard in the foreground.
-- `tamper-lock install` installs and starts the per-user service.
-- `tamper-lock status` reports configuration and launchd state, not monitoring health.
-- `tamper-lock uninstall` stops and removes the CLI-managed service, restores normal lid sleep on notebooks, and attempts any pending Dell wake.
+## Commands
 
-`run` and `install` default to 600 idle seconds and 120 seconds of battery grace.
-Dell standby is off unless you pass `--dell-standby` on tested hardware.
+| Command | Purpose |
+| --- | --- |
+| `tamper-lock run` | Observe with `--dry-run` or start the live guard in the foreground. |
+| `tamper-lock install` | Install and start the per-user LaunchAgent. |
+| `tamper-lock status` | Report configuration and launchd state, not monitoring health. |
+| `tamper-lock uninstall` | Stop and remove the CLI-managed service and attempt to restore lid sleep and complete any pending Dell wake. |
 
-Tamper Lock is MIT-licensed and extracted from [Bas Nijholt's dotfiles](https://github.com/basnijholt/dotfiles/tree/7d306544beef205103962cdbb5394e99f0eb5f45/configs/nix-darwin).
+`run` and `install` default to **600 seconds** of physical idle and **120 seconds** of battery grace.
+Dell standby is off unless you opt in with `--dell-standby` on compatible hardware.
+
+## License
+
+[MIT](LICENSE), extracted from [Bas Nijholt's dotfiles](https://github.com/basnijholt/dotfiles/tree/7d306544beef205103962cdbb5394e99f0eb5f45/configs/nix-darwin).

@@ -10,25 +10,50 @@ readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"
 license-files = ["LICENSE"]
-authors = [{ name = "Bas Nijholt" }]
+authors = [{ name = "Bas Nijholt", email = "bas@nijho.lt" }]
+keywords = ["macos", "automation", "display", "launchd"]
 classifiers = [
     "Environment :: Console",
     "Operating System :: MacOS :: MacOS X",
     "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
+    "Topic :: Utilities",
 ]
 dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/basnijholt/tamper-lock"
+Documentation = "https://github.com/basnijholt/tamper-lock/blob/main/docs/index.md"
+Issues = "https://github.com/basnijholt/tamper-lock/issues"
 
 [project.scripts]
 tamper-lock = "tamper_lock.cli:main"
 
 [dependency-groups]
-dev = ["privata>=0.10", "ruff>=0.17.8", "ty>=0.0.1"]
+dev = ["mypy>=2.5.0", "prek==0.6.2", "ty>=1.5.0"]
+docs = ["markdown-code-runner==2.7.0", "markdown-gfm-admonition>=0.3.0", "zensical>=0.1.8"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/tamper_lock"]
 
 [tool.hatch.build.targets.sdist]
-include = ["/src", "/tests", "/docs/usage.md", "/LICENSE", "/README.md", "/pyproject.toml", "/uv.lock"]
+include = [
+    "/src",
+    "/tests",
+    "/docs",
+    "/LICENSE",
+    "/README.md",
+    "/pyproject.toml",
+    "/uv.lock",
+    "/zensical.toml",
+]
+
+[tool.mypy]
+python_version = "3.11"
 
 [tool.ty.environment]
 python-version = "3.11"

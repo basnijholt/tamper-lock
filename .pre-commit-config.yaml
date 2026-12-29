@@ -1,0 +1,39 @@
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: 3e8a8703264a2f4a69428a0aa4dcb512790b2c8c # v6.0.0
+    hooks:
+      - id: trailing-whitespace
+      - id: end-of-file-fixer
+      - id: check-toml
+      - id: check-yaml
+      - id: check-added-large-files
+      - id: check-merge-conflict
+      - id: debug-statements
+
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: 580f4ecf88124e8226fb96231fe92f115d14b339 # v0.17.8
+    hooks:
+      - id: ruff-check
+      - id: ruff-format
+        args: [--check]
+
+  - repo: https://github.com/basnijholt/privata
+    rev: 1473db3820aa8dd293a6483052f1d3d13003c937 # v0.11.1
+    hooks:
+      - id: privata
+
+  - repo: local
+    hooks:
+      - id: mypy
+        name: mypy (type checker)
+        entry: env -u VIRTUAL_ENV uv run --locked mypy src
+        language: system
+        files: '^(src/.*\.py|pyproject\.toml)$'
+        pass_filenames: false
+
+      - id: ty
+        name: ty (type checker)
+        entry: env -u VIRTUAL_ENV uv run --locked ty check src
+        language: system
+        files: '^(src/.*\.py|pyproject\.toml)$'
+        pass_filenames: false

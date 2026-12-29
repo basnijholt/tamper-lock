@@ -1,8 +1,17 @@
-# Running Tamper Lock on macOS
+---
+icon: lucide/book-open
+---
+
+# Usage & recovery
+
+> [!WARNING]
+> Tamper Lock is **reactive, not a security boundary**.
+> A dark display does not mean the session is locked.
+> If you need the session secured, lock it normally.
 
 ## Before running it live
 
-Use the account currently on the Mac’s local console and a persistent Python 3.11+ environment, such as the dedicated venv in the [quick start](../README.md#try-it).
+Use the account currently on the Mac’s local console and a persistent Python 3.11+ environment, such as the dedicated venv in the [installation guide](getting-started.md#install-a-persistent-executable).
 Do not use `sudo`, a temporary `uvx` or pipx run environment, or a disposable build checkout as the service's interpreter.
 The installer checks that the exact interpreter can import the package in isolation, but cannot guarantee you will not later move or delete it.
 
@@ -96,11 +105,14 @@ A declarative owner can invoke the same guard directly with its pinned interpret
 
 Use a test account, save your work, and keep a local way to see and unlock the display.
 
-1. With the lid open, verify Input Monitoring warnings with `run --dry-run` and confirm the expected mouse, trackpad and keyboard activity affects the idle observation.
-2. In a live run, wait beyond the idle threshold, then touch the trackpad or a key and confirm the native lock; verify video playback is not interrupted by idle dimming.
+1. With the lid open, verify Input Monitoring warnings with `run --dry-run`.
+   Confirm the expected mouse, trackpad and keyboard activity affects the idle observation.
+2. In a live run, wait beyond the idle threshold, then touch the trackpad or a key and confirm the native lock.
+   Verify video playback is not interrupted by idle dimming.
 3. Undocked on AC, close the lid and check that the computer stays awake and dark; open it and verify the session requests a lock.
 4. With the lid closed and undocked, pull the charger: test reconnecting before expiry, opening during grace, and waiting for expiry to confirm lock then sleep.
-5. If using Dell support, verify its input and confirm standby and lock-before-wake; test the monitor's own controls as a fallback.
+5. If using Dell support, verify its input and confirm standby and lock-before-wake.
+   Test the monitor's own controls as a fallback.
 6. Stop or uninstall from the logged-in session and confirm brightness and normal lid sleep return.
 
 Hosted CI checks the installed commands, launchd behavior and selected macOS API bindings; it cannot validate this physical-device checklist or privacy approval on your hardware.

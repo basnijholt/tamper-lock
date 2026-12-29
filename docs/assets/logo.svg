@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" role="img" aria-labelledby="title desc">
+  <title id="title">Tamper Lock</title>
+  <desc id="desc">A dark Mac display with a mint-lit edge and a small golden touch point.</desc>
+  <defs>
+    <linearGradient id="tile" x2="1" y2="1">
+      <stop stop-color="#16283e"/>
+      <stop offset="1" stop-color="#080e1b"/>
+    </linearGradient>
+    <linearGradient id="case" x2="0" y2="1">
+      <stop stop-color="#283d53"/>
+      <stop offset="1" stop-color="#17273a"/>
+    </linearGradient>
+    <linearGradient id="glass" x2="1" y2="1">
+      <stop stop-color="#121f31"/>
+      <stop offset="1" stop-color="#070e1b"/>
+    </linearGradient>
+    <linearGradient id="edge" x2="1" y2="1">
+      <stop stop-color="#b3ffe4"/>
+      <stop offset=".55" stop-color="#77ebd7"/>
+      <stop offset="1" stop-color="#438fbb"/>
+    </linearGradient>
+  </defs>
+  <style>
+    @media (prefers-reduced-motion: no-preference) {
+      .ripple {
+        transform-origin: 95px 66px;
+        animation: touch 7s ease-out infinite;
+      }
+      @keyframes touch {
+        0%, 75%, 96%, 100% { opacity: 0; transform: scale(.75); }
+        79% { opacity: .65; }
+        96%, 100% { transform: scale(2.6); }
+      }
+    }
+  </style>
+  <rect x="1" y="1" width="126" height="126" rx="28" fill="url(#tile)" stroke="#354b65" stroke-width="2"/>
+  <ellipse cx="64" cy="104" rx="35" ry="4" fill="#080f1c"/>
+  <path d="M54 85h20l3 12 10 4v3H41v-3l10-4z" fill="url(#case)" stroke="#7694aa" stroke-width="2" stroke-linejoin="round"/>
+  <rect x="18" y="25" width="92" height="63" rx="9" fill="url(#case)" stroke="url(#edge)" stroke-width="3.5"/>
+  <rect x="24" y="31" width="80" height="46" rx="4" fill="url(#glass)"/>
+  <path d="M30 32h68m5 5v33" fill="none" stroke="#8eece0" stroke-opacity=".27" stroke-width="1.5" stroke-linecap="round"/>
+  <path d="M60 82h8" stroke="#96b5c6" stroke-width="1.5" stroke-linecap="round"/>
+  <circle cx="95" cy="66" r="6.25" fill="none" stroke="#ffc87a" stroke-opacity=".28" stroke-width="1.25"/>
+  <circle class="ripple" cx="95" cy="66" r="5.75" fill="none" stroke="#ffc87a" stroke-width="1.5" opacity="0"/>
+  <circle cx="95" cy="66" r="3.5" fill="#ffcc85"/>
+</svg>
