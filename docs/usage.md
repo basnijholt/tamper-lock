@@ -38,7 +38,7 @@ A PID is not proof that Input Monitoring or any other macOS operation works.
 The shared options take whole seconds: `--idle-seconds` must be positive (default `600`) and `--battery-grace-seconds` nonnegative (default `120`; `0` disables the grace period).
 If there is a supported Dell display on Thunderbolt input `0x19`, add `--dell-standby` to opt in to DDC probe and standby.
 Other displays are not supported for standby.
-Without the option, the guard never probes or starts new standby, but may still lock and wake a display left dark by an earlier run.
+Without the option, the guard never probes or starts new standby, but may still request a lock and send a wake to attached displays if an earlier run left an outstanding wake.
 
 ## What to expect
 

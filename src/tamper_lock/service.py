@@ -120,13 +120,12 @@ class Service:
 
     def managed_run(self) -> bool:
         job = self.job(require_gui=True)
-        if job and job.pid == os.getpid():
-            if os.environ.get(_OWNER_KEY) == _OWNER and (
-                not self.owns(job) or not self.configured()
-            ):
-                raise ServiceError(
-                    "The CLI-owned job is missing its configuration; no guard started"
-                )
+        managed = job is not None and job.pid == os.getpid()
+        if os.environ.get(_OWNER_KEY) == _OWNER and (
+            job is None or not managed or not self.owns(job) or not self.configured()
+        ):
+            raise ServiceError("The CLI-owned job is missing its configuration; no guard started")
+        if managed:
             return True  # Both launchd owners restart on SIGTERM; do not clear lid override on AC.
         if job or self.external() or self.configured():
             raise ServiceError(f"{_LABEL} is already configured or loaded; use its service manager")

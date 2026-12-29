@@ -1,0 +1,62 @@
+name: CI
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-15]
+        python: ['3.11', '3.15']
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Static checks and distribution build
+        run: |
+          unset VIRTUAL_ENV
+          uv sync --locked --no-install-project
+          .venv/bin/ruff check src tests
+          .venv/bin/ruff format --check src tests
+          .venv/bin/ty check src
+          .venv/bin/privata src
+          uv build
+      - name: Test installed wheel outside the checkout
+        run: |
+          unset VIRTUAL_ENV PYTHONPATH RUNNER_ENVIRONMENT
+          checkout="$PWD"
+          scratch=$(mktemp -d)
+          uv venv --python "$checkout/.venv/bin/python" "$scratch/.venv"
+          uv pip install --python "$scratch/.venv/bin/python" --no-deps "$checkout"/dist/*.whl
+          cd "$scratch"
+          mkdir home
+          export HOME="$scratch/home" TAMPER_LOCK_TEST_WHEEL=1
+          .venv/bin/python -B -m unittest discover -s "$checkout/tests" -v
+
+  hosted-macos:
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: '3.13'
+      - name: Check real APIs and installed CLI in disposable Aqua session
+        run: |
+          unset VIRTUAL_ENV PYTHONPATH
+          uv build --wheel
+          uv venv .venv
+          uv pip install --python .venv/bin/python --no-deps dist/*.whl
+          test_home=$(mktemp -d)
+          HOME="$test_home" .venv/bin/python -B tests/hosted_macos.py

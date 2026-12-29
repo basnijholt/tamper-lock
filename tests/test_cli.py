@@ -153,9 +153,10 @@ class CLITests(unittest.TestCase):
         self.guard.assert_not_called()
 
     def test_orphaned_cli_job_cannot_start_the_guard(self):
-        self.job_path, self.pid = str(self.plist), os.getpid()
-        with patch.dict(os.environ, {"TAMPER_LOCK_OWNER": "tamper-lock-cli-v1"}):
-            self.assertNotEqual(self.invoke("run")[0], 0)
+        for path in (None, str(self.plist)):
+            self.job_path, self.pid = path, os.getpid()
+            with patch.dict(os.environ, {"TAMPER_LOCK_OWNER": "tamper-lock-cli-v1"}):
+                self.assertNotEqual(self.invoke("run")[0], 0)
         self.guard.assert_not_called()
 
     def test_dry_run_does_not_touch_launchd_or_acquire_live_guard_lock(self):
