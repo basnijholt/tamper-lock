@@ -1,5 +1,6 @@
 """Per-user LaunchAgent ownership and the shared live-guard lock."""
 
+import errno
 import fcntl
 import os
 import plistlib
@@ -237,8 +238,16 @@ class Service:
         require_console()
         if job:
             result = _launchctl("bootout", self.target)
-            if result.returncode:
+            if result.returncode not in (0, errno.EINPROGRESS):
                 raise ServiceError(result.stderr.strip() or f"bootout exited {result.returncode}")
+            # Even a successful bootout can return while launchd is still removing the job.
+            deadline = time.monotonic() + 25
+            while self.job() is not None:
+                if time.monotonic() >= deadline:
+                    raise ServiceError(
+                        "Timed out waiting for launchd; keep the lid open and rerun uninstall"
+                    )
+                time.sleep(0.2)
         with live_guard(wait=True) as live_fd:
             if self.job() or self.external():
                 raise ServiceError(

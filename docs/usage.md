@@ -64,13 +64,14 @@ A service restart on AC deliberately does not clear the closed-lid override, so 
 To restart an installed service after changing Input Monitoring, use `launchctl kickstart -k "gui/$(id -u)/org.nixos.tamper-lock"` from the logged-in account.
 For permanent removal, open the lid if applicable, log in to Aqua, and run `tamper-lock uninstall` **before** deleting or replacing the Python environment.
 Uninstall unloads only its own job, attempts to restore normal lid sleep and recover any pending monitor wake, and leaves the log intact.
+If uninstall times out while waiting for launchd, keep the lid open and rerun `tamper-lock uninstall`.
 If sleep restoration fails after removal, the service stays removed; keep the lid open and restart the Mac locally before relying on lid sleep.
 If the console switches users during uninstall, return to the original account and retry before deleting the Python environment.
 To change service options or upgrade safely, uninstall, update the package in the persistent environment, and install again with your chosen flags.
 
 If the guard was killed, manually unloaded, or uninstalled by deleting files, it might not have restored brightness or normal lid sleep.
 Use the brightness-up key or the monitor's controls to recover the display.
-Do not delete `~/.tamper-lock-ddc.lock`; its size records a pending wake that a subsequent live run can recover.
+Do not edit or delete `~/.tamper-lock-ddc.lock`; its zero-filled contents record a pending wake that a subsequent live run can recover.
 If normal lid sleep does not return after a clean stop or uninstall, keep the lid open, secure the session, and restart the Mac locally before relying on lid sleep.
 For declarative installations, use the external manager's permanent-stop and power-reset procedure rather than this CLI's uninstall.
 

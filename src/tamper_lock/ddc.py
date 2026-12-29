@@ -4,9 +4,12 @@ import ctypes
 import fcntl
 import os
 import signal
+import stat
 import subprocess
 import sys
 import time
+from collections.abc import Generator
+from contextlib import contextmanager
 from functools import reduce
 from operator import xor
 from pathlib import Path
@@ -14,8 +17,38 @@ from pathlib import Path
 from .hardware import IOKIT, bind, external_display_ids, is_console_user
 
 # Serializes DDC transfers. Its size says what a dark external display is owed; zero is nothing.
-DDC_LOCK = Path.home() / ".tamper-lock-ddc.lock"
-WAKE_AND_LOCK, WAKE = 1, 2
+_DDC_LOCK = Path.home() / ".tamper-lock-ddc.lock"
+WAKE_AND_LOCK, _WAKE = 1, 2
+
+
+@contextmanager
+def _open_marker(flags: int) -> Generator[int]:
+    fd = os.open(_DDC_LOCK, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    try:
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def _marker_state(fd: int) -> int:
+    info = os.fstat(fd)
+    if stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_size <= _WAKE:
+        # The legacy marker stores its state via ftruncate(), so it contains only zero bytes.
+        data = os.pread(fd, _WAKE + 1, 0)
+        if len(data) <= _WAKE and not any(data):
+            return len(data)
+    raise OSError(f"Not a valid Dell wake marker: {_DDC_LOCK}")
+
+
+def wake_obligation() -> int:
+    with _open_marker(os.O_RDONLY) as fd:
+        return _marker_state(fd)
+
+
+def note_session_locked() -> None:
+    with _open_marker(os.O_RDWR) as fd:
+        if _marker_state(fd) == WAKE_AND_LOCK:
+            os.ftruncate(fd, _WAKE)
 
 
 def _ddc_panel(op: str, entry: int) -> bool:
@@ -77,29 +110,31 @@ def _ddc_transfer(op: str, fd: int) -> bool:
         ids = external_display_ids(timeout=2)
         return bool(ids and len(ids) == 1 and _ddc_panel(op, next(iter(ids))))
     fcntl.flock(fd, fcntl.LOCK_EX)
-    if not os.fstat(fd).st_size:
+    if not _marker_state(fd):
         return True
     while (ids := external_display_ids(timeout=2)) != frozenset():
         if ids and all(
             [_ddc_panel(op, entry) for entry in ids]
         ):  # Do not skip later panels after a failure.
-            os.ftruncate(fd, 0)
+            if _marker_state(fd):
+                os.ftruncate(fd, 0)
             return True
         time.sleep(0.45)
     return False
 
 
 def launch_ddc(op: str, *, live_fd: int | None = None) -> subprocess.Popen | None:
-    with DDC_LOCK.open("a") as bus:
-        fd = bus.fileno()
+    flags = os.O_RDWR if op == "wake" else os.O_RDWR | os.O_CREAT
+    with _open_marker(flags) as fd:
         # Reserve the bus before spawning so a shutdown wake can never overtake standby.
         if op != "wake":
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 return None  # Try again on a later poll.
-            if op == "standby":
-                os.ftruncate(fd, WAKE_AND_LOCK)
+        _marker_state(fd)
+        if op == "standby":
+            os.ftruncate(fd, WAKE_AND_LOCK)
         # Add exactly this package root; -S must not depend on venv site discovery.
         return subprocess.Popen(
             [

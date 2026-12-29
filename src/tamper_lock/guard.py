@@ -2,7 +2,6 @@
 
 import ctypes
 import logging
-import os
 import subprocess
 import time
 from collections.abc import Callable
@@ -11,7 +10,7 @@ from dataclasses import dataclass
 from threading import Thread
 
 from . import hardware
-from .ddc import DDC_LOCK, WAKE, WAKE_AND_LOCK, launch_ddc
+from .ddc import WAKE_AND_LOCK, launch_ddc, note_session_locked, wake_obligation
 from .hardware import (
     CORE_FOUNDATION,
     CORE_GRAPHICS,
@@ -175,7 +174,7 @@ class _DisplayHold:
 
     def lock_if_owed(self) -> int:
         """Lock unless the session has locked since the external display went dark; zero means that display is awake."""
-        owed = DDC_LOCK.stat().st_size
+        owed = wake_obligation()
         if owed == WAKE_AND_LOCK:
             self.lock()
         return owed
@@ -302,8 +301,8 @@ class PhysicalIdle:
         """Do not lock again on lid open or before the wake: the user may authenticate before the next check."""
         self.closed_unattended = False
         with suppress(OSError):
-            if not self.dry_run and DDC_LOCK.stat().st_size == WAKE_AND_LOCK:
-                os.truncate(DDC_LOCK, WAKE)
+            if not self.dry_run:
+                note_session_locked()
 
     def check_console(self) -> bool | None:
         locked = read_screen_locked()

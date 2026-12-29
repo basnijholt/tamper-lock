@@ -8,6 +8,7 @@ import sys
 import tempfile
 import time
 import unittest
+from contextlib import chdir
 from pathlib import Path
 from unittest.mock import patch
 
@@ -15,6 +16,8 @@ from test_guard import RealAPITests
 
 from tamper_lock import cli as command
 from tamper_lock import service
+
+_HOSTED_MACOS = sys.platform == "darwin" and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
 
 
 def cli(*args: str) -> str:
@@ -27,7 +30,14 @@ def cli(*args: str) -> str:
     return result.stdout
 
 
+@unittest.skipUnless(_HOSTED_MACOS, "changes launchd jobs; disposable GitHub-hosted macOS only")
 class HostedCLITests(unittest.TestCase):
+    def setUp(self):
+        home = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.dict(os.environ, HOME=home))
+        self.enterContext(chdir(home))
+        self.enterContext(patch.object(service, "_LIVE_LOCK", Path(home) / "machine.lock"))
+
     def test_installed_dry_run_shuts_down_cleanly_on_sighup(self):
         command = [sys.executable, "-I", "-m", "tamper_lock", "run", "--dry-run"]
         with subprocess.Popen(command, stderr=subprocess.PIPE, text=True) as child:
@@ -75,7 +85,7 @@ class HostedCLITests(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    if sys.platform != "darwin" or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted":
+    if not _HOSTED_MACOS:
         sys.exit("Refusing macOS API and launchd checks outside a disposable GitHub-hosted Mac")
     with tempfile.TemporaryDirectory() as home:
         os.environ["HOME"] = home

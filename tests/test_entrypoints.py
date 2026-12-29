@@ -14,7 +14,9 @@ class EntrypointTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as scratch:
             home = Path(scratch)
             child_environment = {**os.environ, "HOME": str(home)}
-            # Hold an empty marker; a real wake child must exit without enumerating a monitor.
+            # An empty marker lets the real wake child exit without enumerating a monitor.
+            marker = home / ".tamper-lock-ddc.lock"
+            marker.touch()
             script = (
                 "import sys; "
                 "sys.path.insert(0, sys.argv[1]) if sys.argv[1] else None; "
@@ -53,4 +55,4 @@ class EntrypointTests(unittest.TestCase):
                     if command[-1] == "--help":
                         self.assertIn("--dell-standby", result.stdout)
                         self.assertIn("default: 600", " ".join(result.stdout.split()))
-            self.assertEqual((home / ".tamper-lock-ddc.lock").stat().st_size, 0)
+            self.assertEqual(marker.stat().st_size, 0)

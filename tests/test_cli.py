@@ -1,5 +1,6 @@
 """Exercise the public parser and lifecycle without a real launchd or guard."""
 
+import errno
 import io
 import os
 import plistlib
@@ -261,6 +262,59 @@ class CLITests(unittest.TestCase):
         self.assertIn("Could not restore lid sleep", output)
         self.assertFalse(self.plist.exists())
         self.assertIsNone(self.job_path)
+
+    def assert_async_bootout(self, returncode):
+        self.assertEqual(self.invoke("install")[0], 0)
+        self.pid = 123
+        polls_remaining = 2
+        stopping = False
+
+        def async_bootout(*args):
+            nonlocal stopping, polls_remaining
+            if args[0] == "bootout":
+                stopping = True
+                return subprocess.CompletedProcess(args, returncode, "", "Stopping")
+            if stopping and args[0] == "print":
+                if polls_remaining == 0:
+                    self.job_path = self.pid = None
+                else:
+                    polls_remaining -= 1
+                    self.recover.assert_not_called()
+            return self.launchctl(*args)
+
+        with (
+            patch.object(service, "_launchctl", side_effect=async_bootout),
+            patch.object(service.time, "sleep"),
+        ):
+            code, output = self.invoke("uninstall")
+        self.assertEqual(code, 0, output)
+        self.assertEqual(polls_remaining, 0)
+        self.assertFalse(self.plist.exists())
+        self.recover.assert_called_once()
+
+    def test_uninstall_waits_after_successful_bootout(self):
+        self.assert_async_bootout(0)
+
+    def test_uninstall_waits_after_bootout_reports_in_progress(self):
+        self.assert_async_bootout(errno.EINPROGRESS)
+
+    def test_uninstall_timeout_keeps_config_and_advises_retry(self):
+        self.assertEqual(self.invoke("install")[0], 0)
+
+        def blocked_bootout(*args):
+            if args[0] == "bootout":
+                return subprocess.CompletedProcess(args, errno.EINPROGRESS, "", "Stopping")
+            return self.launchctl(*args)
+
+        with (
+            patch.object(service, "_launchctl", side_effect=blocked_bootout),
+            patch.object(service.time, "monotonic", side_effect=(0, 30)),
+        ):
+            code, output = self.invoke("uninstall")
+        self.assertNotEqual(code, 0)
+        self.assertIn("rerun uninstall", output)
+        self.assertTrue(self.plist.exists())
+        self.recover.assert_not_called()
 
     def test_uninstall_stops_before_cleanup_and_preserves_log(self):
         self.assertEqual(self.invoke("install")[0], 0)

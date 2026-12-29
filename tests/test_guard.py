@@ -46,12 +46,12 @@ def mock_hold_apis(api):
 def mock_panel(test, api):
     marker = Path(test.enterContext(tempfile.TemporaryDirectory())) / "ddc.lock"
     marker.touch()
-    test.enterContext(patch.object(tamper_lock, "DDC_LOCK", marker))
+    test.enterContext(patch.object(ddc, "_DDC_LOCK", marker))
 
     def launch(op, *, live_fd):
         api.ddc(op)
         if op == "standby":
-            marker.write_bytes(b"1")
+            marker.write_bytes(b"\0")
         return Mock(**{"poll.side_effect": lambda: finish(op)})
 
     def finish(op):
@@ -134,6 +134,7 @@ class PlistTests(unittest.TestCase):
         with (
             patch.object(tamper_lock.time, "monotonic", side_effect=(1000, 1600)),
             patch.object(hardware, "is_console_user", return_value=True),
+            patch.object(tamper_lock, "note_session_locked"),
             patch.object(tamper_lock, "_lock_screen") as lock,
         ):
             tamper_lock.PhysicalIdle(dry_run=False).input()
@@ -750,7 +751,7 @@ class PhysicalIdleTests(unittest.TestCase):
         self.poll_docked()
         api.ddc.assert_not_called()
         api.IOPMAssertionCreateWithName.assert_not_called()
-        tamper_lock.DDC_LOCK.write_bytes(b"1")
+        ddc._DDC_LOCK.write_bytes(b"\0")
         self.poll_at(1602, self.docked)
         self.assertEqual(
             [c for c in api.mock_calls if c in (call.lock_screen(), call.ddc("wake"))],
@@ -762,10 +763,10 @@ class PhysicalIdleTests(unittest.TestCase):
         self.idle = tamper_lock.PhysicalIdle(
             dry_run=True, settings=tamper_lock.Settings(dell_standby=True)
         )
-        tamper_lock.DDC_LOCK.write_bytes(b"1")
+        ddc._DDC_LOCK.write_bytes(b"\0")
         self.poll_at(1000, locked=True)
         self.idle.hold.stop()
-        self.assertEqual(tamper_lock.DDC_LOCK.read_bytes(), b"1")
+        self.assertEqual(ddc._DDC_LOCK.read_bytes(), b"\0")
         api.ddc.assert_not_called()
         self.lock.assert_not_called()
 
@@ -848,7 +849,7 @@ class PhysicalIdleTests(unittest.TestCase):
             with self.subTest(case=case):
                 api.reset_mock()
                 self.idle.last_input, self.idle.was_locked = 1000, False
-                tamper_lock.DDC_LOCK.write_bytes(b"")
+                ddc._DDC_LOCK.write_bytes(b"")
                 api.ddc_result.side_effect = lambda op: standby if op == "standby" else 0
                 self.poll_docked(replace(self.docked, lid_closed=False))
                 if case == "console unreadable" or case == "standby running":
@@ -889,7 +890,7 @@ class PhysicalIdleTests(unittest.TestCase):
 
     def test_marker_stat_failure_does_not_block_probing(self):
         api = self.dock_with_ddc()
-        with patch.object(tamper_lock, "DDC_LOCK", Mock(**{"stat.side_effect": PermissionError})):
+        with patch.object(tamper_lock, "wake_obligation", side_effect=PermissionError):
             self.poll_docked()
         api.ddc.assert_any_call("probe")
         api.IOPMAssertionCreateWithName.assert_called_once()
@@ -1216,8 +1217,7 @@ class DDCTests(unittest.TestCase):
                 return Mock(**{"poll.return_value": int(not ok)})
 
             with (
-                patch.object(tamper_lock, "DDC_LOCK", marker),
-                patch.object(ddc, "DDC_LOCK", marker),
+                patch.object(ddc, "_DDC_LOCK", marker),
                 patch("subprocess.Popen", side_effect=launch) as spawn,
             ):
                 hold = tamper_lock._DisplayHold(dry_run=False, lock=lock)
@@ -1226,7 +1226,7 @@ class DDCTests(unittest.TestCase):
                 marker.write_bytes(b"")
                 hold.poll_ddc(True)
                 spawn.assert_not_called()
-                marker.write_bytes(b"1")
+                marker.write_bytes(b"\0")
                 tamper_lock._DisplayHold(dry_run=True, lock=lock).poll_ddc(True)
                 spawn.assert_not_called()
                 tamper_lock._DisplayHold(dry_run=False, lock=lock).poll_ddc(True)
@@ -1237,12 +1237,12 @@ class DDCTests(unittest.TestCase):
 
     def test_standby_reserves_the_bus_before_spawn_and_stop_wake_is_detached(self):
         api = Mock()
-        api.bus.__enter__ = Mock(return_value=api.bus)
+        api.bus.__enter__ = Mock(return_value=9)
         api.bus.__exit__ = Mock(return_value=False)
-        api.bus.fileno.return_value = 9
         with (
-            patch.object(Path, "open", return_value=api.bus),
-            patch.object(tamper_lock.os, "ftruncate", api.write),
+            patch.object(ddc, "_open_marker", return_value=api.bus),
+            patch.object(ddc, "_marker_state", return_value=0),
+            patch.object(os, "ftruncate", api.write),
             patch.object(ddc.fcntl, "flock", api.flock),
             patch("subprocess.Popen", api.launch),
         ):
@@ -1258,7 +1258,7 @@ class DDCTests(unittest.TestCase):
         api.flock.side_effect = BlockingIOError
         api.launch.reset_mock()
         with (
-            patch.object(Path, "open", return_value=api.bus),
+            patch.object(ddc, "_open_marker", return_value=api.bus),
             patch.object(ddc.fcntl, "flock", api.flock),
         ):
             self.assertIsNone(ddc.launch_ddc("standby"))
@@ -1324,8 +1324,8 @@ class DDCTests(unittest.TestCase):
             patch.object(ddc, "external_display_ids", api.external_display_ids),
             patch.object(ddc, "_ddc_panel", api.ddc_panel),
             patch.object(ddc.fcntl, "flock", api.flock),
-            patch.object(tamper_lock.os, "fstat", return_value=Mock(st_size=1)),
-            patch.object(tamper_lock.os, "ftruncate", api.clear),
+            patch.object(ddc, "_marker_state", return_value=1),
+            patch.object(os, "ftruncate", api.clear),
             patch.object(ddc.signal, "alarm", api.alarm),
             patch.object(tamper_lock.time, "sleep", api.sleep),
         ):
@@ -1557,12 +1557,12 @@ class HIDTests(unittest.TestCase):
             return True  # This lock observation belongs to the new user.
 
         def next_poll():
-            tamper_lock.DDC_LOCK.write_bytes(b"1")
+            ddc._DDC_LOCK.write_bytes(b"\0")
             self.console.side_effect = switch_console_during_read
             return 3
 
         self.stop_monitor(next_poll)
-        self.assertEqual(tamper_lock.DDC_LOCK.read_bytes(), b"1")
+        self.assertEqual(ddc._DDC_LOCK.read_bytes(), b"\0")
         self.api.ddc.assert_not_called()
         self.assertEqual(self.lid_commands(), [(12, 1), (12, 0)])
         self.lock.assert_not_called()
@@ -1573,11 +1573,11 @@ class HIDTests(unittest.TestCase):
         self.api.CGDisplayIsBuiltin.return_value = False
         wake, lock = call.ddc("wake"), call.lock_screen()
         for owed, console, expected in (
-            (b"1", False, [lock, wake]),  # The Dell went dark under a killed guard.
-            (b"1", None, [lock, wake]),
-            (b"1", True, [wake]),
+            (b"\0", False, [lock, wake]),  # The Dell went dark under a killed guard.
+            (b"\0", None, [lock, wake]),
+            (b"\0", True, [wake]),
             (
-                b"22",
+                b"\0\0",
                 False,
                 [wake],
             ),  # Locked since, so an unlocked session belongs to a returned user.
@@ -1585,13 +1585,13 @@ class HIDTests(unittest.TestCase):
             with self.subTest(owed=owed, console=console):
                 self.api.reset_mock()
                 self.console.return_value = console
-                tamper_lock.DDC_LOCK.write_bytes(owed)
+                ddc._DDC_LOCK.write_bytes(owed)
                 self.stop_monitor(3)
                 self.assertEqual([c for c in self.api.mock_calls if c in (lock, wake)], expected)
         self.api.reset_mock()
 
         def stop_while_dark():
-            tamper_lock.DDC_LOCK.write_bytes(b"1")
+            ddc._DDC_LOCK.write_bytes(b"\0")
             signal.raise_signal(signal.SIGTERM)
             return 3
 
