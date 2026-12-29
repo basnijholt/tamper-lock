@@ -81,11 +81,13 @@ def main(argv: Sequence[str] | None = None) -> int:
                     guard.PhysicalIdle(dry_run=True, settings=settings), managed=False
                 )
             else:
+                service.require_console()
                 managed = manager.managed_run()
-                with service.live_guard(wait=managed):
+                with service.live_guard(wait=managed) as live_fd:
                     managed = manager.managed_run()
                     return monitor.run_physical_idle(
-                        guard.PhysicalIdle(dry_run=False, settings=settings), managed=managed
+                        guard.PhysicalIdle(dry_run=False, settings=settings, live_fd=live_fd),
+                        managed=managed,
                     )
     except (OSError, service.ServiceError, subprocess.SubprocessError) as exc:
         print(f"tamper-lock: {exc}", file=sys.stderr)

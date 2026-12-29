@@ -19,6 +19,10 @@ class CLITests(unittest.TestCase):
         self.home = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(patch.object(Path, "home", return_value=self.home))
         self.enterContext(patch.object(sys, "platform", "darwin"))
+        self.enterContext(patch.object(service, "_LIVE_LOCK", self.home / "machine.lock"))
+        self.console = self.enterContext(
+            patch("tamper_lock.hardware.is_console_user", return_value=True)
+        )
         self.enterContext(patch.object(service.os, "geteuid", return_value=501))
         self.enterContext(patch.object(service, "_SYSTEM_AGENTS", (self.home / "external",)))
         self.plist = self.home / "Library/LaunchAgents/tamper-lock.plist"
@@ -152,6 +156,51 @@ class CLITests(unittest.TestCase):
             self.assertNotEqual(self.invoke("install")[0], 0)
         self.guard.assert_not_called()
 
+    def test_second_gui_user_waits_until_first_guards_cleanup_releases_machine_lock(self):
+        second_home = self.home / "second-user"
+        second_home.mkdir()
+        with service.live_guard():
+            self.console.side_effect = lambda: service.os.geteuid() == 502
+            with (
+                patch.object(Path, "home", return_value=second_home),
+                patch.object(service.os, "geteuid", return_value=502),
+            ):
+                code, output = self.invoke("run")
+                self.assertNotEqual(code, 0)
+                self.assertIn("holds the lock", output)
+                self.guard.assert_not_called()
+        with (
+            patch.object(Path, "home", return_value=second_home),
+            patch.object(service.os, "geteuid", return_value=502),
+        ):
+            self.assertEqual(self.invoke("run")[0], 0)
+
+    def test_uninstall_rechecks_console_after_bootout_before_recovery(self):
+        self.assertEqual(self.invoke("install")[0], 0)
+
+        def switch_during_bootout(*args):
+            if args[0] == "bootout":
+                self.console.return_value = False
+            return self.launchctl(*args)
+
+        service._launchctl.side_effect = switch_during_bootout
+        code, output = self.invoke("uninstall")
+        self.assertNotEqual(code, 0)
+        self.assertIn("console", output)
+        self.assertIsNone(self.job_path)
+        self.assertTrue(self.plist.exists())
+        self.recover.assert_not_called()
+
+    def test_inactive_user_cannot_bootout_service_and_restore_machine_power(self):
+        self.assertEqual(self.invoke("install")[0], 0)
+        self.console.return_value = False
+        code, output = self.invoke("uninstall")
+        self.assertNotEqual(code, 0)
+        self.assertIn("console", output)
+        self.assertNotIn("bootout", [call[0] for call in self.calls])
+        self.assertTrue(self.plist.exists())
+        self.recover.assert_not_called()
+
     def test_orphaned_cli_job_cannot_start_the_guard(self):
         for path in (None, str(self.plist)):
             self.job_path, self.pid = path, os.getpid()
@@ -223,9 +272,10 @@ class CLITests(unittest.TestCase):
         self.recover.assert_not_called()
         self.bootout_error = False
         self.assertEqual(self.invoke("uninstall")[0], 0)
-        self.recover.assert_called_once_with()
+        self.recover.assert_called_once()
+        self.assertIsInstance(self.recover.call_args.args[0], int)
         self.assertIsNone(self.job_path)
         self.assertFalse(self.plist.exists())
         self.assertEqual(log.read_text(), "old log")
         self.assertEqual(self.invoke("uninstall")[0], 0)
-        self.recover.assert_called_once_with()
+        self.recover.assert_called_once()

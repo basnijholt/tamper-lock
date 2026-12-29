@@ -15,9 +15,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from xml.parsers.expat import ExpatError
 
-from . import guard
+from . import guard, hardware
 
 _LABEL = "org.nixos.tamper-lock"
+_LIVE_LOCK = Path(f"/Users/Shared/.{_LABEL}.lock")
 _SYSTEM_AGENTS = (Path("/Library/LaunchAgents"), Path("/System/Library/LaunchAgents"))
 _OWNER_KEY = "TAMPER_LOCK_OWNER"
 _OWNER = "tamper-lock-cli-v1"
@@ -43,14 +44,31 @@ def _launchctl(*args: str) -> subprocess.CompletedProcess[str]:
     )
 
 
+def require_console() -> None:
+    if not hardware.is_console_user():
+        raise ServiceError("Use the local console account; switch to it on the Mac first")
+
+
 @contextmanager
-def live_guard(*, wait: bool = False) -> Generator[None]:
-    path = Path.home() / ".tamper-lock-live.lock"
-    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+def live_guard(*, wait: bool = False) -> Generator[int]:
+    # The sticky directory gives all users the same inode without granting write access
+    # to someone else's file. Never unlink it, including during uninstall.
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    try:
+        fd = os.open(_LIVE_LOCK, flags | os.O_CREAT | os.O_EXCL, 0o644)
+    except FileExistsError:
+        fd = os.open(_LIVE_LOCK, flags)
+    else:
+        try:
+            os.fchmod(fd, 0o644)  # Keep it readable by the next console user even with umask 077.
+        except OSError:
+            os.close(fd)
+            raise
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
-            raise ServiceError(f"Not a regular lock file: {path}")
-        deadline = time.monotonic() + (15 if wait else 0)
+            raise ServiceError(f"Not a regular lock file: {_LIVE_LOCK}")
+        # A departing DDC wake helper can hold the lock for up to 20 seconds.
+        deadline = time.monotonic() + (25 if wait else 0)
         while True:
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -61,7 +79,7 @@ def live_guard(*, wait: bool = False) -> Generator[None]:
                         "Another live guard or service operation holds the lock"
                     ) from None
                 time.sleep(0.1)
-        yield
+        yield fd
     finally:
         os.close(fd)
 
@@ -158,6 +176,7 @@ class Service:
 
     def install(self, arguments: list[str]) -> None:
         with live_guard():
+            require_console()
             if self.job(require_gui=True) or self.external() or self.configured():
                 raise ServiceError(f"{_LABEL} already configured or loaded; no changes made")
             if self.log.is_symlink() or (os.path.lexists(self.log) and not self.log.is_file()):
@@ -215,18 +234,20 @@ class Service:
             raise ServiceError(f"{_LABEL} belongs to another manager; no changes made")
         if not owned:
             return False
+        require_console()
         if job:
             result = _launchctl("bootout", self.target)
             if result.returncode:
                 raise ServiceError(result.stderr.strip() or f"bootout exited {result.returncode}")
-        with live_guard(wait=True):
+        with live_guard(wait=True) as live_fd:
             if self.job() or self.external():
                 raise ServiceError(
                     f"{_LABEL} was loaded or configured during removal; no recovery attempted"
                 )
+            require_console()
             if self.configured():
                 self.plist.unlink()  # A failed cleanup must not reactivate the agent at next login.
-                guard.restore_after_uninstall()
+                guard.restore_after_uninstall(live_fd)
         return True
 
 

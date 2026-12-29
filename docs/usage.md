@@ -2,7 +2,7 @@
 
 ## Before running it live
 
-Use a local Aqua login session and a persistent Python 3.11+ environment, such as the dedicated venv in the [quick start](../README.md#try-it).
+Use the account currently on the Mac’s local console and a persistent Python 3.11+ environment, such as the dedicated venv in the [quick start](../README.md#try-it).
 Do not use `sudo`, a temporary `uvx` or pipx run environment, or a disposable build checkout as the service's interpreter.
 The installer checks that the exact interpreter can import the package in isolation, but cannot guarantee you will not later move or delete it.
 
@@ -22,7 +22,7 @@ No service mode signs in, unlocks, changes native idle-lock preferences, or bypa
 tamper-lock run --idle-seconds 600 --battery-grace-seconds 120
 ```
 
-Stop a live foreground run with Ctrl-C or SIGTERM; it attempts to restore brightness and allow normal lid sleep, locking first if the lid is closed or its state is unknown.
+Stop a live foreground run with Ctrl-C or SIGTERM, or by closing its terminal (SIGHUP); it attempts to restore brightness and allow normal lid sleep, locking first if the lid is closed or its state is unknown.
 To run at GUI login instead, stop the foreground process and use:
 
 ```sh
@@ -34,6 +34,11 @@ The installer creates `~/Library/LaunchAgents/tamper-lock.plist` with launchd la
 It refuses to replace an existing job or file; if nix-darwin owns the service, use nix-darwin instead.
 `status` reports configuration, whether a job is loaded, and its PID if running.
 A PID is not proof that Input Monitoring or any other macOS operation works.
+Only one live guard can change the Mac’s hardware at a time, even when multiple users are logged in.
+With Fast User Switching, the departing guard restores normal lid sleep and releases its display hold before another guard can start.
+A foreground run must be started again manually, whereas a managed service retries through launchd and can resume when its account is back on the console.
+A Dell wake owed by a departing account is left pending for that account; use the monitor’s controls if the panel stays dark after a switch.
+Leave the empty coordination file `/Users/Shared/.org.nixos.tamper-lock.lock` in place, even after uninstall.
 
 The shared options take whole seconds: `--idle-seconds` must be positive (default `600`) and `--battery-grace-seconds` nonnegative (default `120`; `0` disables the grace period).
 If there is a supported Dell display on Thunderbolt input `0x19`, add `--dell-standby` to opt in to DDC probe and standby.
@@ -60,6 +65,7 @@ To restart an installed service after changing Input Monitoring, use `launchctl 
 For permanent removal, open the lid if applicable, log in to Aqua, and run `tamper-lock uninstall` **before** deleting or replacing the Python environment.
 Uninstall unloads only its own job, attempts to restore normal lid sleep and recover any pending monitor wake, and leaves the log intact.
 If sleep restoration fails after removal, the service stays removed; keep the lid open and restart the Mac locally before relying on lid sleep.
+If the console switches users during uninstall, return to the original account and retry before deleting the Python environment.
 To change service options or upgrade safely, uninstall, update the package in the persistent environment, and install again with your chosen flags.
 
 If the guard was killed, manually unloaded, or uninstalled by deleting files, it might not have restored brightness or normal lid sleep.

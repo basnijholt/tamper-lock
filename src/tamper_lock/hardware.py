@@ -2,6 +2,7 @@
 
 import ctypes
 import logging
+import os
 import plistlib
 import subprocess
 from collections.abc import Callable
@@ -50,6 +51,15 @@ def _parse_screen_locked(root) -> bool | None:
         if isinstance(user, dict) and user.get("kCGSSessionOnConsoleKey"):
             return bool(user.get("CGSSessionScreenIsLocked", False))
     return True
+
+
+def is_console_user() -> bool:
+    """Whether this account currently owns the local macOS console."""
+    try:
+        uid = os.geteuid()
+        return uid != 0 and os.stat("/dev/console").st_uid == uid
+    except OSError:
+        return False
 
 
 def read_screen_locked() -> bool | None:

@@ -28,13 +28,13 @@ def cli(*args: str) -> str:
 
 
 class HostedCLITests(unittest.TestCase):
-    def test_installed_dry_run_shuts_down_cleanly(self):
+    def test_installed_dry_run_shuts_down_cleanly_on_sighup(self):
         command = [sys.executable, "-I", "-m", "tamper_lock", "run", "--dry-run"]
         with subprocess.Popen(command, stderr=subprocess.PIPE, text=True) as child:
             try:
                 # Give the observer time to enter the run loop.
                 time.sleep(3)
-                child.send_signal(signal.SIGINT)
+                child.send_signal(signal.SIGHUP)
                 _, stderr = child.communicate(timeout=10)
                 self.assertEqual(child.returncode, 0, stderr)
                 self.assertNotIn("Physical idle monitoring unavailable", stderr)
@@ -67,7 +67,7 @@ class HostedCLITests(unittest.TestCase):
             # Exercise real launchd and parser; an observer has no lid override to reset.
             with patch("tamper_lock.guard.restore_after_uninstall") as restore:
                 self.assertEqual(command.main(["uninstall"]), 0)
-                restore.assert_called_once_with()
+                restore.assert_called_once()
         self.assertFalse(manager.plist.exists())
         self.assertIsNone(manager.job(require_gui=True))
         self.assertTrue(manager.log.is_file())

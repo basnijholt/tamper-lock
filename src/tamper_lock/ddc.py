@@ -11,7 +11,7 @@ from functools import reduce
 from operator import xor
 from pathlib import Path
 
-from .hardware import IOKIT, bind, external_display_ids
+from .hardware import IOKIT, bind, external_display_ids, is_console_user
 
 # Serializes DDC transfers. Its size says what a dark external display is owed; zero is nothing.
 DDC_LOCK = Path.home() / ".tamper-lock-ddc.lock"
@@ -35,6 +35,8 @@ def _ddc_panel(op: str, entry: int) -> bool:
     read = bind(iokit, "IOAVServiceReadI2C", status, ptr, uint, uint, ptr, uint)
 
     def send(*payload):
+        if not is_console_user():
+            raise RuntimeError("console user changed during DDC transfer")
         frame = bytes((0x80 | len(payload), *payload))
         return write(
             av, 0x37, 0x51, frame + bytes([reduce(xor, frame, 0x6E ^ 0x51)]), len(frame) + 1
@@ -87,7 +89,7 @@ def _ddc_transfer(op: str, fd: int) -> bool:
     return False
 
 
-def launch_ddc(op: str) -> subprocess.Popen | None:
+def launch_ddc(op: str, *, live_fd: int | None = None) -> subprocess.Popen | None:
     with DDC_LOCK.open("a") as bus:
         fd = bus.fileno()
         # Reserve the bus before spawning so a shutdown wake can never overtake standby.
@@ -112,7 +114,8 @@ def launch_ddc(op: str) -> subprocess.Popen | None:
                 op,
                 str(fd),
             ],
-            pass_fds=(fd,),
+            # Keep machine ownership until the helper exits, even if the guard has stopped.
+            pass_fds=(fd,) if live_fd is None else (fd, live_fd),
             stderr=subprocess.DEVNULL,
             start_new_session=op == "wake",
         )

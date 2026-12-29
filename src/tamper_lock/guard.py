@@ -10,6 +10,7 @@ from contextlib import ExitStack, suppress
 from dataclasses import dataclass
 from threading import Thread
 
+from . import hardware
 from .ddc import DDC_LOCK, WAKE, WAKE_AND_LOCK, launch_ddc
 from .hardware import (
     CORE_FOUNDATION,
@@ -85,11 +86,15 @@ class _DisplayHold:
     """Keep the idle session usable by agents without lighting the panels."""
 
     def __init__(
-        self, *, dry_run: bool, lock: Callable[[], None], dell_standby: bool = False
+        self,
+        *,
+        dry_run: bool,
+        lock: Callable[[], None],
+        dell_standby: bool = False,
+        live_fd: int | None = None,
     ) -> None:
-        self.dry_run = dry_run
-        self.dell_standby = dell_standby
-        self.lock = lock
+        self.dry_run, self.dell_standby = dry_run, dell_standby
+        self.lock, self.live_fd = lock, live_fd
         self.last_confirmation: float | None = None
         self.failed = self.brightness_checked = False
         self.cleanup = ExitStack()
@@ -163,9 +168,8 @@ class _DisplayHold:
                         return
                     self.brightness_checked = True
                 if self.dimmed is None and not (closed and self.probed):
-                    self.dim(
-                        closed=closed
-                    )  # Repeat, because the built-in panel can be missing from one display list.
+                    # The built-in panel can be missing from one display list.
+                    self.dim(closed=closed)
         except HOLD_API_ERRORS as exc:
             self.release(error=exc)
 
@@ -181,9 +185,8 @@ class _DisplayHold:
             with suppress(OSError):
                 self.lock_if_owed()  # Before the built-in panel lights up.
         if self.dimmed is not None:
-            with suppress(
-                *HOLD_API_ERRORS
-            ):  # The built-in panel can disappear during a lid transition.
+            # The built-in panel can disappear during a lid transition.
+            with suppress(*HOLD_API_ERRORS):
                 self.dim(restore=True)
         try:
             self.cleanup.close()
@@ -197,7 +200,9 @@ class _DisplayHold:
         self.last_confirmation, self.brightness_checked = None, False
 
     def start_ddc(self, op: str) -> bool:
-        if self.dry_run or self.ddc_job is not None or (child := launch_ddc(op)) is None:
+        if self.dry_run or self.ddc_job is not None:
+            return False
+        if (child := launch_ddc(op, live_fd=self.live_fd)) is None:
             return False
         self.ddc_job = op, child
         return True
@@ -236,24 +241,23 @@ class _DisplayHold:
                 self.probed = False
 
     def stop(self) -> None:
-        self.ddc_job = self.probed = (
-            None  # A second wake waits for the first and then finds nothing to do.
-        )
+        self.ddc_job = self.probed = None  # A second wake waits for the first.
         self.poll_ddc(None)
         self.release()
 
 
 class PhysicalIdle:
-    def __init__(self, *, dry_run: bool, settings: Settings = Settings()) -> None:
-        self.dry_run = dry_run
-        self.settings = settings
-        self.last_input = time.monotonic()
-        self.was_locked = False
+    def __init__(
+        self, *, dry_run: bool, settings: Settings = Settings(), live_fd: int | None = None
+    ) -> None:
+        self.dry_run, self.settings = dry_run, settings
+        self.last_input, self.was_locked = time.monotonic(), False
         self.hardware: HardwareState | None = None
         self.sample: _HardwareSample | None = None
         self.hold = _DisplayHold(
             dry_run=dry_run,
             dell_standby=settings.dell_standby,
+            live_fd=live_fd,
             lock=lambda: self.lock_for_hardware(time.monotonic(), "waking the external display"),
         )
         self.lid: LidControl | None = None
@@ -272,13 +276,27 @@ class PhysicalIdle:
             lid.set_awake(False)
         return locking
 
-    def stop_lid(self, permanent: bool) -> None:
+    def on_console(self) -> bool:
+        return self.dry_run or hardware.is_console_user()
+
+    def stop(self, *, permanent: bool) -> None:
         self.check_console()  # Record any native lock before the display cleanup.
-        if self.lid is not None and (permanent or not self.lid.on_ac()):
-            closed = None
-            with suppress(*HOLD_API_ERRORS):
-                closed = self.lid.closed()
-            self.allow_lid_sleep(self.lid, "lid sleep control stopping", closed=closed)
+        if not self.on_console():
+            # Restore hardware while still holding the machine lock, but don't lock the new
+            # user's session or consume this user's pending Dell wake.
+            self.hold.probed = None
+            self.hold.release()
+            if self.lid is not None and self.lid.awake is not False:
+                self.lid.set_awake(False)
+            return
+        try:
+            if self.lid is not None and (permanent or not self.lid.on_ac()):
+                closed = None
+                with suppress(*HOLD_API_ERRORS):
+                    closed = self.lid.closed()
+                self.allow_lid_sleep(self.lid, "lid sleep control stopping", closed=closed)
+        finally:
+            self.hold.stop()
 
     def note_lock(self) -> None:
         """Do not lock again on lid open or before the wake: the user may authenticate before the next check."""
@@ -289,7 +307,7 @@ class PhysicalIdle:
 
     def check_console(self) -> bool | None:
         locked = read_screen_locked()
-        if locked is None:
+        if locked is None or not self.on_console():
             return None
         if locked:
             self.note_lock()
@@ -315,6 +333,8 @@ class PhysicalIdle:
 
     def poll_hardware(self, *, allow_hold: bool) -> None:
         unlocked = self.check_console()  # Keep noticing native lock/unlock without HID input.
+        if not self.on_console():
+            return
         now = time.monotonic()
         external = closed = None
         elapsed = now - self.last_input
@@ -422,9 +442,8 @@ class PhysicalIdle:
             self.hold.poll(now, confirmed=grace or closed is True, dim_due=True, closed=True)
         elif closed and not self.hold.probed:
             self.hold.release()
-        lid.set_awake(
-            True
-        )  # Repeat every poll, because powerd shares this setting and clears it on wake.
+        # Repeat every poll: powerd shares this setting and clears it on wake.
+        lid.set_awake(True)
         return opening
 
     def take_usable_sample(self, now: float) -> HardwareState | None:
@@ -460,21 +479,22 @@ class PhysicalIdle:
         self.request_lock(reason)
 
     def request_lock(self, reason: str) -> None:
+        if not self.on_console():
+            return
         logging.info("%s: %s", "Would lock" if self.dry_run else "Locking", reason)
         if not self.dry_run:
             _lock_screen()
         self.note_lock()
 
 
-def restore_after_uninstall() -> None:
+def restore_after_uninstall(live_fd: int) -> None:
     """Clear the override even if the managed process had already exited on AC."""
-    idle = PhysicalIdle(dry_run=False)
+    idle = PhysicalIdle(dry_run=False, live_fd=live_fd)
     try:
-        idle.lid = LidControl(ctypes.CDLL(IOKIT), ctypes.CDLL(CORE_FOUNDATION), dry_run=False)
-        idle.stop_lid(permanent=True)
+        with ExitStack() as cleanup:
+            cleanup.callback(idle.stop, permanent=True)
+            idle.lid = LidControl(ctypes.CDLL(IOKIT), ctypes.CDLL(CORE_FOUNDATION), dry_run=False)
     except HOLD_API_ERRORS as exc:
         raise OSError(
             f"Service removed, but lid sleep could not be restored; keep the lid open and restart locally: {exc}"
         ) from exc
-    finally:
-        idle.hold.stop()

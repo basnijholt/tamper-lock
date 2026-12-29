@@ -212,6 +212,10 @@ def run_physical_idle(idle: PhysicalIdle, *, managed: bool) -> int:
     ptr, uint = ctypes.c_void_p, ctypes.c_uint32
     stopping = False
 
+    def on_input() -> None:
+        if not stopping and idle.on_console():
+            idle.input()
+
     def stop(_signum, _frame):
         # Raising inside a ctypes input callback could lose the shutdown request.
         nonlocal stopping
@@ -219,11 +223,16 @@ def run_physical_idle(idle: PhysicalIdle, *, managed: bool) -> int:
 
     try:
         with ExitStack() as cleanup:
-            for signum in (signal.SIGINT, signal.SIGTERM):
+            if not idle.on_console():
+                logging.warning("Console user changed; no guard started")
+                return 1
+            signals: tuple[signal.Signals, ...] = (signal.SIGINT, signal.SIGTERM)
+            if not managed:
+                signals += (signal.SIGHUP,)
+            for signum in signals:
                 previous_handler = signal.signal(signum, stop)
                 cleanup.callback(signal.signal, signum, previous_handler)
-            cleanup.callback(idle.hold.stop)
-            cleanup.callback(lambda: idle.stop_lid(permanent=not managed))
+            cleanup.callback(idle.stop, permanent=not managed)
             hid = ctypes.CDLL(IOKIT)
             cf = ctypes.CDLL(CORE_FOUNDATION)
             try:
@@ -238,11 +247,11 @@ def run_physical_idle(idle: PhysicalIdle, *, managed: bool) -> int:
                     raise RuntimeError(f"Input Monitoring not allowed for {sys.executable}")
                 current_loop = bind(cf, "CFRunLoopGetCurrent", ptr)()
                 mode = ptr.in_dll(cf, "kCFRunLoopDefaultMode")
-                cleanup.enter_context(_watch_hid_input(hid, cf, current_loop, mode, idle.input))
+                cleanup.enter_context(_watch_hid_input(hid, cf, current_loop, mode, on_input))
                 run = bind(
                     cf, "CFRunLoopRunInMode", ctypes.c_int, ptr, ctypes.c_double, ctypes.c_ubyte
                 )
-                cleanup.enter_context(_watch_pointer_events(cf, current_loop, mode, idle.input))
+                cleanup.enter_context(_watch_pointer_events(cf, current_loop, mode, on_input))
                 allow_hold = True
             except HOLD_API_ERRORS as exc:
                 logging.warning(
@@ -254,13 +263,16 @@ def run_physical_idle(idle: PhysicalIdle, *, managed: bool) -> int:
                 idle.invalidate_hardware
             )  # No join: pending reads cannot act on their own.
             while not stopping:
+                if not idle.on_console():
+                    logging.info("Console user changed; relinquishing the live guard")
+                    break
                 idle.poll_hardware(allow_hold=allow_hold)
                 if stopping:
                     break
                 if run is None:
                     time.sleep(1)  # An empty CF run loop returns immediately.
                 elif run(mode, 1.0, False) != _kCFRunLoopRunTimedOut:
-                    if allow_hold:
+                    if allow_hold and not stopping:
                         raise RuntimeError("HID run loop stopped")
                     run = None
     except HOLD_API_ERRORS as exc:
