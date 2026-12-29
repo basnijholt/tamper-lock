@@ -79,7 +79,7 @@ Open the lid before a planned restart or stop, if applicable.
 A service restart on AC deliberately does not clear the closed-lid override, so the Mac stays available while launchd restarts the guard.
 To restart an installed service after changing Input Monitoring, use `launchctl kill SIGTERM "gui/$(id -u)/org.nixos.tamper-lock"` from the logged-in account.
 SIGTERM lets the outgoing guard attempt brightness restoration and stop its monitor helper before launchd restarts it via `KeepAlive`.
-Except during CLI uninstall, a managed signal stop also makes a brief, best-effort attempt to complete any pending Dell wake, requesting a lock first if one is still owed.
+Except during CLI uninstall, when the managed guard stops on a signal or exits after an error, it makes a brief, best-effort attempt to complete any pending Dell wake if its account is still on the console, requesting a lock first if one is still owed.
 Allow for launchd’s five-second restart throttle.
 If a replacement starts, its first poll checks for any remaining Dell wake.
 For permanent removal, open the lid if applicable, log in to Aqua, and run `tamper-lock uninstall` **before** deleting or replacing the Python environment.

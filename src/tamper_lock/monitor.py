@@ -236,7 +236,7 @@ def run_physical_idle(
         idle.stop(
             permanent=permanent,
             recover_wake=not managed,
-            wake_timeout=_MANAGED_WAKE_TIMEOUT if stopping and not permanent else None,
+            wake_timeout=_MANAGED_WAKE_TIMEOUT if not permanent else None,
         )
 
     try:

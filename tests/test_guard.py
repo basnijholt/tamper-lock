@@ -1371,6 +1371,10 @@ class HIDTests(unittest.TestCase):
         self.api.CGGetOnlineDisplayList.side_effect = online_displays(8)
         self.api.CGDisplayIsBuiltin.return_value = True
         mock_panel(self, self.api)
+        # Stop-time recovery uses ddc.launch_ddc rather than the polling mock above.
+        self.enterContext(
+            patch.object(ddc, "launch_ddc", side_effect=AssertionError("unstubbed DDC helper"))
+        )
         self.enterContext(patch.object(tamper_lock.time, "sleep"))
 
     def run_monitor(self, *, dry_run=False):
@@ -1722,6 +1726,27 @@ class HIDTests(unittest.TestCase):
         self.api.CFRunLoopRunInMode.assert_called_once()
         self.assertEqual(self.lid_commands(), [(12, 1)] * 2)
         self.lock.assert_not_called()
+
+    def test_failed_first_lid_refresh_still_attempts_pending_wake(self):
+        self.api.CGDisplayIsBuiltin.return_value = False
+        self.api.IOConnectCallScalarMethod.return_value = -1
+        ddc._DDC_LOCK.write_bytes(b"\0")
+
+        def complete_wake(*, timeout):
+            self.lock.assert_called_once_with()
+            self.assertEqual(ddc._DDC_LOCK.read_bytes(), b"\0\0")
+            self.assertGreater(timeout, 0)
+            self.assertLessEqual(timeout, 5)
+            ddc._DDC_LOCK.write_bytes(b"")
+
+        with patch.object(tamper_lock, "complete_wake", side_effect=complete_wake) as wake:
+            log = self.stop_monitor()
+        self.assertIn("IOConnectCallScalarMethod failed (-0x1)", log)
+        self.api.CFRunLoopRunInMode.assert_not_called()
+        self.assertEqual(self.lid_commands(), [(12, 1)])  # No attempt to clear the AC override.
+        self.api.ddc.assert_not_called()  # The ordinary DDC poll was never reached.
+        wake.assert_called_once()
+        self.assertEqual(ddc._DDC_LOCK.read_bytes(), b"")
 
     def test_quick_close_and_open_on_battery_does_not_lock(self):
         self.api.IOPSGetTimeRemainingEstimate.return_value = 60.0
