@@ -1,5 +1,6 @@
 [project]
 site_name = "Tamper Lock"
+site_url = "https://tamper-lock.nijho.lt/"
 site_description = "A reactive macOS guard for unattended desktop sessions"
 site_author = "Bas Nijholt"
 repo_url = "https://github.com/basnijholt/tamper-lock"

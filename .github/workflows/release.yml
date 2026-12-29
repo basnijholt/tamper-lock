@@ -1,0 +1,76 @@
+name: Release
+
+on:
+  release:
+    types: [published]
+
+permissions: {}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
+        with:
+          version: '0.13.9'
+          python-version: '3.14'
+      - name: Build and verify release distributions
+        id: distributions
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          unset VIRTUAL_ENV PYTHONPATH
+          uv build
+          uv run --no-project python - <<'PY'
+          import os
+          import tarfile
+          import tomllib
+          import zipfile
+          from email.parser import BytesParser
+          from pathlib import Path
+
+          version = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+          tag = os.environ["RELEASE_TAG"]
+          if tag != f"v{version}":
+              raise SystemExit(f"Release tag {tag!r} must be v{version}")
+
+          stem = f"tamper_lock-{version}"
+          wheel = Path(f"dist/{stem}-py3-none-any.whl")
+          sdist = Path(f"dist/{stem}.tar.gz")
+          with zipfile.ZipFile(wheel) as archive:
+              wheel_metadata = archive.read(f"{stem}.dist-info/METADATA")
+          with tarfile.open(sdist, "r:gz") as archive:
+              sdist_metadata = archive.extractfile(f"{stem}/PKG-INFO").read()
+          for path, metadata in ((wheel, wheel_metadata), (sdist, sdist_metadata)):
+              if BytesParser().parsebytes(metadata, headersonly=True)["Version"] != version:
+                  raise SystemExit(f"{path} metadata must declare version {version}")
+          with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
+              print(f"wheel={wheel}\nsdist={sdist}", file=output)
+          PY
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: distributions
+          path: |
+            ${{ steps.distributions.outputs.wheel }}
+            ${{ steps.distributions.outputs.sdist }}
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: distributions
+          path: dist
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3

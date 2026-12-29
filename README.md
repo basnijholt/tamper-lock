@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/assets/logo.svg" width="104" height="104" alt="Tamper Lock logo">
+  <img src="https://tamper-lock.nijho.lt/assets/logo.svg" width="104" height="104" alt="Tamper Lock logo">
 </p>
 
 <h1 align="center">Tamper Lock</h1>
@@ -8,16 +8,16 @@
 
 <p align="center">
   <a href="https://github.com/basnijholt/tamper-lock/actions/workflows/ci.yml"><img src="https://github.com/basnijholt/tamper-lock/actions/workflows/ci.yml/badge.svg" alt="CI status"></a>
-  <a href="docs/getting-started.md"><img src="https://img.shields.io/badge/Python-3.11%2B-3776ab?logo=python&amp;logoColor=white" alt="Python 3.11+"></a>
-  <a href="docs/usage.md"><img src="https://img.shields.io/badge/platform-macOS-202c3d?logo=apple&amp;logoColor=white" alt="macOS"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-0f766e" alt="MIT license"></a>
+  <a href="https://tamper-lock.nijho.lt/getting-started/"><img src="https://img.shields.io/badge/Python-3.11%2B-3776ab?logo=python&amp;logoColor=white" alt="Python 3.11+"></a>
+  <a href="https://tamper-lock.nijho.lt/usage/"><img src="https://img.shields.io/badge/platform-macOS-202c3d?logo=apple&amp;logoColor=white" alt="macOS"></a>
+  <a href="https://github.com/basnijholt/tamper-lock/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-0f766e" alt="MIT license"></a>
 </p>
 
 <p align="center">
-  <a href="docs/index.md">Docs</a> ·
-  <a href="docs/usage.md">Usage &amp; recovery</a> ·
-  <a href="docs/cli-reference.md">CLI reference</a> ·
-  <a href="docs/development.md">Development</a>
+  <a href="https://tamper-lock.nijho.lt/">Docs</a> ·
+  <a href="https://tamper-lock.nijho.lt/usage/">Usage &amp; recovery</a> ·
+  <a href="https://tamper-lock.nijho.lt/cli-reference/">CLI reference</a> ·
+  <a href="https://tamper-lock.nijho.lt/development/">Development</a>
 </p>
 
 Tamper Lock watches an existing macOS desktop session and requests the native lock when it detects renewed physical input or certain hardware changes.
@@ -44,8 +44,8 @@ tamper-lock run --dry-run
 ```
 
 Dry-run observes without changing lock, power, brightness or monitor state.
-Stop it with Ctrl-C, then read [Usage & recovery](docs/usage.md) before running live or installing the LaunchAgent.
-See [Getting started](docs/getting-started.md) to use a dedicated Python 3.11+ venv instead.
+Stop it with Ctrl-C, then read [Usage & recovery](https://tamper-lock.nijho.lt/usage/) before running live or installing the LaunchAgent.
+See [Getting started](https://tamper-lock.nijho.lt/getting-started/) to use a dedicated Python 3.11+ venv instead.
 
 ## Commands
 
@@ -67,4 +67,4 @@ Open the lid before a planned restart or stop if applicable, and use the brightn
 
 ## License
 
-[MIT](LICENSE), extracted from [Bas Nijholt's dotfiles](https://github.com/basnijholt/dotfiles/tree/7d306544beef205103962cdbb5394e99f0eb5f45/configs/nix-darwin).
+[MIT](https://github.com/basnijholt/tamper-lock/blob/main/LICENSE), extracted from [Bas Nijholt's dotfiles](https://github.com/basnijholt/dotfiles/tree/7d306544beef205103962cdbb5394e99f0eb5f45/configs/nix-darwin).

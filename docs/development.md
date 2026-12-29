@@ -28,3 +28,10 @@ Keep one sentence per Markdown source line.
 After changing the CLI, review the executable block in `docs/cli-reference.md` and run `just docs-help` to refresh the committed help output.
 This manual recipe uses Python 3.14 and runs only `--help`; never run it on an unreviewed checkout.
 Normal builds and CI render the committed reference without executing Markdown.
+CI deploys the [documentation](https://tamper-lock.nijho.lt/) only on pushes to `main`.
+
+## Publishing to PyPI
+
+Configure PyPI Trusted Publishing for `basnijholt/tamper-lock` with workflow `release.yml` and environment `pypi`.
+Publish a GitHub release with a `v`-prefixed tag matching the version in `pyproject.toml`, such as `v0.1.0`.
+The workflow verifies the wheel and source distribution against the tag before publishing to PyPI without an API token.

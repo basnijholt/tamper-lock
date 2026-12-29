@@ -27,7 +27,7 @@ dependencies = []
 
 [project.urls]
 Homepage = "https://github.com/basnijholt/tamper-lock"
-Documentation = "https://github.com/basnijholt/tamper-lock/blob/main/docs/index.md"
+Documentation = "https://tamper-lock.nijho.lt/"
 Issues = "https://github.com/basnijholt/tamper-lock/issues"
 
 [project.scripts]
