@@ -19,7 +19,7 @@ from .hardware import API_ERRORS, IOKIT, bind, external_display_ids, is_console_
 # Serializes DDC transfers. Its size says what a dark external display is owed; zero is nothing.
 _DDC_LOCK = Path.home() / ".tamper-lock-ddc.lock"
 WAKE_AND_LOCK, _WAKE = 1, 2
-_WAKE_SECONDS = 20
+WAKE_SECONDS = 20
 
 
 @contextmanager
@@ -115,7 +115,7 @@ def _ddc_panel(op: str, entry: int) -> bool:
 
 
 def _ddc_transfer(op: str, fd: int) -> bool:
-    signal.alarm(_WAKE_SECONDS if op == "wake" else 5)
+    signal.alarm(WAKE_SECONDS if op == "wake" else 5)
     if op != "wake":
         ids = external_display_ids(timeout=2)
         return bool(ids and len(ids) == 1 and _ddc_panel(op, next(iter(ids))))
@@ -178,7 +178,7 @@ def complete_wake() -> None:
     if child is None:
         raise OSError("Dell wake bus is busy")
     try:
-        status = child.wait(timeout=_WAKE_SECONDS + 1)
+        status = child.wait(timeout=WAKE_SECONDS + 1)
     finally:
         stop_child(child)
     if status or wake_obligation():

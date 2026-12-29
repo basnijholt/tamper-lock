@@ -9,9 +9,10 @@ from contextlib import ExitStack, suppress
 from dataclasses import dataclass
 from threading import Thread
 
-from . import ddc, hardware
+from . import hardware
 from .ddc import (
     WAKE_AND_LOCK,
+    WAKE_SECONDS,
     complete_wake,
     launch_ddc,
     note_session_locked,
@@ -217,7 +218,7 @@ class _DisplayHold:
         if self.dry_run:
             return
         now = time.monotonic()
-        retry_at = now + ddc._WAKE_SECONDS
+        retry_at = now + WAKE_SECONDS
         # Try at startup, but wait after a disconnect before looking for an unlisted display.
         if external != 0:
             self.next_unlisted_wake = None

@@ -214,7 +214,7 @@ class WakeMarkerTests(unittest.TestCase):
         self.enterContext(patch.object(service.Path, "home", return_value=self.home))
         self.enterContext(patch.object(service, "_LIVE_LOCK", self.home / "machine.lock"))
         self.enterContext(patch.object(service, "_SYSTEM_AGENTS", ()))
-        self.enterContext(patch.object(ddc, "_WAKE_SECONDS", 1))
+        self.enterContext(patch.object(ddc, "WAKE_SECONDS", 1))
         manager = service.Service()
 
         def launchctl(*args):
