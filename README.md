@@ -57,7 +57,13 @@ See [Getting started](docs/getting-started.md) to use a dedicated Python 3.11+ v
 | `tamper-lock uninstall` | Stop and remove the CLI-managed service and attempt to restore lid sleep and complete any pending Dell wake. |
 
 `run` and `install` default to **600 seconds** of physical idle and **120 seconds** of battery grace.
-Dell standby is off unless you opt in with `--dell-standby` on compatible hardware.
+Dell standby is opt-in with `--dell-standby` and limited to supported MacBooks whose battery reading confirms they are plugged into AC.
+The only connected external display must be a compatible Dell on Thunderbolt input `0x19`.
+On desktop Macs, the guard still monitors hardware and physical input but does not start new Dell standby.
+
+Brightness restoration is best effort, and the saved level is kept only in the running guard process.
+If the built-in panel is unavailable during a restart or stop, it can stay at zero brightness after you reopen the lid.
+Open the lid before a planned restart or stop if applicable, and use the brightness-up key if needed.
 
 ## License
 

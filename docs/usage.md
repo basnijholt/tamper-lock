@@ -32,7 +32,7 @@ tamper-lock run --idle-seconds 600 --battery-grace-seconds 120
 ```
 
 Stop a live foreground run with Ctrl-C or SIGTERM, or by closing its terminal (SIGHUP).
-It restores brightness and attempts any owed Dell wake before exiting.
+It attempts to restore brightness and complete any owed Dell wake before exiting.
 On a Mac with a lid it also allows normal lid sleep, locking first if the lid is closed or unreadable.
 To run at GUI login instead, stop the foreground process and use:
 
@@ -54,8 +54,8 @@ A Dell wake owed by a departing account is left pending for that account; use th
 Leave the empty coordination file `/Users/Shared/.org.nixos.tamper-lock.lock` in place, even after uninstall.
 
 The shared options take whole seconds: `--idle-seconds` must be positive (default `600`) and `--battery-grace-seconds` nonnegative (default `120`; `0` disables the grace period).
-If there is a supported Dell display on Thunderbolt input `0x19`, add `--dell-standby` to opt in to DDC probe and standby.
-Other displays are not supported for standby.
+Dell standby is opt-in with `--dell-standby` and limited to supported MacBooks whose battery reading confirms they are plugged into AC.
+The only connected external display must be a compatible Dell on Thunderbolt input `0x19`.
 Without the option, the guard never probes or starts new standby, but may still request a lock and send a wake to attached displays if an earlier run left an outstanding wake.
 
 ## What to expect
@@ -68,20 +68,22 @@ Without the option, the guard never probes or starts new standby, but may still 
 - If the lock API is unavailable, display sleep is attempted instead; a dark display is **not** proof of a locked session.
 
 The underlying macOS APIs and hardware support vary, and passing a hardware check once does not make this a security boundary.
-On an identified desktop Mac, physical-input and hardware monitoring still run, but the guard neither sets lid sleep nor locks just to restore it.
+On an identified desktop Mac, physical-input and hardware monitoring still run, but the guard does not start new Dell standby, set lid sleep, or lock just to restore lid sleep.
 Missing lid information on a notebook or unrecognized model is treated as unknown, not as proof there is no lid.
 macOS can restore lid sleep independently, for example on an external display disconnect.
 
 ## Restart, upgrade, and removal
 
+Open the lid before a planned restart or stop, if applicable.
+
 A service restart on AC deliberately does not clear the closed-lid override, so the Mac stays available while launchd restarts the guard.
 To restart an installed service after changing Input Monitoring, use `launchctl kill SIGTERM "gui/$(id -u)/org.nixos.tamper-lock"` from the logged-in account.
-SIGTERM lets the outgoing guard restore brightness and stop its monitor helper before launchd restarts it via `KeepAlive`.
+SIGTERM lets the outgoing guard attempt brightness restoration and stop its monitor helper before launchd restarts it via `KeepAlive`.
 Allow for launchd’s five-second restart throttle.
 The new guard checks for a pending Dell wake on its first poll.
 For permanent removal, open the lid if applicable, log in to Aqua, and run `tamper-lock uninstall` **before** deleting or replacing the Python environment.
 Uninstall unloads only its own job and leaves the log intact.
-A running agent treats uninstall as a permanent stop, requesting a lock before restoring brightness if the lid is closed or its state is unknown.
+A running agent treats uninstall as a permanent stop, requesting a lock before attempting to restore brightness if the lid is closed or its state is unknown.
 After launchd finishes unloading the job, uninstall removes its plist and attempts to restore normal lid sleep and complete any pending Dell wake itself.
 If uninstall is interrupted or times out before removing the plist, leave the lid open, return to the original console account and rerun `tamper-lock uninstall` before deleting the Python environment.
 Until the plist is removed, the service may start again at GUI login.
@@ -90,7 +92,9 @@ Rerunning uninstall after plist removal does not retry recovery.
 To change service options or upgrade safely, uninstall, update the package in the persistent environment, and install again with your chosen flags.
 
 If the guard was killed, manually unloaded, or uninstalled by deleting files, it might not have restored brightness or normal lid sleep.
-Use the brightness-up key or the monitor's controls to recover the display.
+Brightness restoration is best effort, and the saved level is kept only in the running guard process.
+If the built-in panel is unavailable during a restart or stop, it can stay at zero brightness after you reopen the lid.
+Use the brightness-up key for the built-in panel or the monitor's own controls for an external display.
 A failed or timed-out Dell wake leaves its obligation in `~/.tamper-lock-ddc.lock`, so a later live run on the same account can retry when the display is connected.
 If CoreGraphics reports no external display, the live guard checks IORegistry about every 20 seconds while a wake is pending, so a reconnected panel can recover even if it is still dark.
 Do not edit or delete a valid marker; its contents are zero, one or two NUL bytes.
@@ -117,6 +121,6 @@ Use a test account, save your work, and keep a local way to see and unlock the d
 4. With the lid closed and undocked, pull the charger: test reconnecting before expiry, opening during grace, and waiting for expiry to confirm lock then sleep.
 5. If using Dell support, verify its input and confirm standby and lock-before-wake.
    Test the monitor's own controls as a fallback.
-6. Stop or uninstall from the logged-in session and confirm brightness and normal lid sleep return.
+6. Stop or uninstall from the logged-in session and check whether brightness and normal lid sleep return.
 
 Hosted CI checks the installed commands, launchd behavior and selected macOS API bindings; it cannot validate this physical-device checklist or privacy approval on your hardware.
