@@ -40,14 +40,32 @@ jobs:
       group: github-pages
       cancel-in-progress: false
     permissions:
+      contents: read
       pages: write
       id-token: write
     environment:
       name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+      url: ${{ steps.deployment.outputs.page_url || 'https://tamper-lock.nijho.lt/' }}
     steps:
+      - name: Check that this commit is still the main tip
+        id: freshness
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tip=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')
+          if [[ ! "$tip" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "Could not determine the main branch tip." >&2
+            exit 1
+          fi
+          if [[ "$tip" == "$GITHUB_SHA" ]]; then
+            echo "current=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Skipping docs deployment: this commit is no longer the main tip."
+          fi
       - uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
         id: deployment
+        if: steps.freshness.outputs.current == 'true'
 
   package:
     strategy:
