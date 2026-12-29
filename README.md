@@ -20,12 +20,24 @@
   <a href="https://tamper-lock.nijho.lt/development/">Development</a>
 </p>
 
-Tamper Lock watches an existing macOS desktop session and requests the native lock when it detects renewed physical input or certain hardware changes.
+An agent clicking through an app or an overnight desktop UI test needs an existing, unlocked macOS session.
+Unlike a headless job, it can't keep using the desktop if the Mac locks or sleeps.
+Leaving the session unlocked instead means the next person at the keyboard can use it too.
 
 > [!WARNING]
 > Tamper Lock is **reactive, not a security boundary**.
 > An input or frame can get through, hardware changes can be missed, and a crash or lost permission can leave the desktop exposed.
 > If you need the session secured, lock it normally.
+
+With Tamper Lock running on a supported MacBook plugged into power, start a desktop UI test and walk away.
+The test can keep working in the same session with the built-in display dark.
+By default, if you touch the trackpad after ten minutes without physical input, Tamper Lock requests the native macOS lock.
+Tamper Lock doesn't lock the Mac just because the timer expires.
+If the MacBook is undocked and on AC, the guard can also keep it awake with its lid closed and request a lock when you open it.
+If you unplug the Mac while it is held closed and undocked, a short battery grace period gives you time to reconnect power before the guard requests a lock and allows lid sleep.
+
+The guard relies on Input Monitoring and uses heuristics to tell physical input from synthetic events, so it can get the distinction wrong.
+It never signs in or unlocks the Mac.
 
 ## Try it
 
