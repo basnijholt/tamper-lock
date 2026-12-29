@@ -23,8 +23,8 @@ class EntrypointTests(unittest.TestCase):
                 "from tamper_lock import service; "
                 "from tamper_lock.ddc import launch_ddc; "
                 "service._LIVE_LOCK = 'machine.lock'\n"
-                "with service.live_guard() as live_fd:\n"
-                "    child = launch_ddc('wake', live_fd=live_fd)\n"
+                "with service.live_guard():\n"
+                "    child = launch_ddc('wake')\n"
                 "assert child.args[0] == sys.executable\n"
                 "raise SystemExit(child.wait(timeout=6))"
             )

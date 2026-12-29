@@ -18,6 +18,14 @@ from tamper_lock import cli, ddc, hardware, monitor
 from tamper_lock import guard as tamper_lock
 
 
+def setUpModule():
+    scratch = tempfile.TemporaryDirectory()
+    unittest.addModuleCleanup(scratch.cleanup)
+    marker = patch.object(ddc, "_DDC_LOCK", Path(scratch.name) / "ddc.lock")
+    marker.start()
+    unittest.addModuleCleanup(marker.stop)
+
+
 def then_repeat(*values):
     return itertools.chain(values, itertools.repeat(values[-1]))
 
@@ -49,11 +57,13 @@ def mock_panel(test, api):
     marker.touch()
     test.enterContext(patch.object(ddc, "_DDC_LOCK", marker))
 
-    def launch(op, *, live_fd):
+    def launch(op):
         api.ddc(op)
         if op == "standby":
             marker.write_bytes(b"\0")
-        return Mock(**{"poll.side_effect": lambda: finish(op)})
+        return Mock(
+            **{"poll.side_effect": lambda: finish(op), "wait.side_effect": lambda **_: finish(op)}
+        )
 
     def finish(op):
         result = api.ddc_result(op)
@@ -126,6 +136,28 @@ class PlistTests(unittest.TestCase):
         ):
             output.side_effect = error
             self.assertIsNone(hardware._read_ioreg("-n", "Root"))
+
+    def test_desktop_requires_positive_firmware_or_model_evidence(self):
+        for registry, model, expected in (
+            ([{"product-name": b"Mac Studio\0"}], b"Mac14,13\n", True),
+            ([{"product-name": b"Mac mini\0"}], b"Mac16,10\n", True),
+            ([{"product-name": b"MacBook Pro\0"}], b"Mac16,1\n", False),
+            (None, b"Macmini8,1\n", True),
+            (None, b"iMacPro1,1\n", True),
+            (None, b"MacBookAir10,1\n", False),
+            ([], b"Mac14,13\n", False),
+            (None, OSError(), False),
+        ):
+            with (
+                self.subTest(registry=registry, model=model),
+                patch.object(hardware, "_read_ioreg", return_value=registry),
+                patch("subprocess.check_output") as output,
+            ):
+                if isinstance(model, OSError):
+                    output.side_effect = model
+                else:
+                    output.return_value = model
+                self.assertIs(hardware._is_desktop(), expected)
 
     @patch("subprocess.check_output")
     def test_first_touch_allows_five_seconds_to_read_console(self, output):
@@ -766,7 +798,7 @@ class PhysicalIdleTests(unittest.TestCase):
         )
         ddc._DDC_LOCK.write_bytes(b"\0")
         self.poll_at(1000, locked=True)
-        self.idle.hold.stop()
+        self.idle.stop(permanent=False)
         self.assertEqual(ddc._DDC_LOCK.read_bytes(), b"\0")
         api.ddc.assert_not_called()
         self.lock.assert_not_called()
@@ -789,10 +821,10 @@ class PhysicalIdleTests(unittest.TestCase):
         api = self.dock_with_ddc()
         launch = tamper_lock.launch_ddc.side_effect
 
-        def too_many_processes(op, *, live_fd):
+        def too_many_processes(op):
             if op == "standby":
                 raise BlockingIOError(35, "Resource temporarily unavailable")
-            return launch(op, live_fd=live_fd)
+            return launch(op)
 
         tamper_lock.launch_ddc.side_effect = too_many_processes
         with self.assertLogs(level="WARNING") as log:
@@ -832,7 +864,7 @@ class PhysicalIdleTests(unittest.TestCase):
         api.ddc.assert_not_called()
         self.idle.lid.external_count.return_value = 1
         self.poll_at(1603)  # Already unlocked again: waking the Dell must not lock a returned user.
-        self.idle.hold.stop()
+        self.idle.stop(permanent=False)
         self.assertEqual(api.method_calls[0], call.lock_screen())
         self.lock.assert_called_once()
         api.ddc.assert_called_with("wake")
@@ -864,7 +896,7 @@ class PhysicalIdleTests(unittest.TestCase):
                     self.poll_at(1602)
                 expected = dark + (lit[:2] if standby is None else lit)
                 self.assertEqual([c for c in api.mock_calls if c in dark + lit], expected)
-                self.idle.hold.stop()
+                self.idle.stop(permanent=False)
 
     def test_lock_seen_only_by_worker_is_not_repeated_before_the_wake(self):
         api = self.dock_with_ddc()
@@ -964,7 +996,7 @@ class PhysicalIdleTests(unittest.TestCase):
         api.DisplayServicesSetBrightness.assert_called_with(8, 0.625)
         self.assertEqual(api.ddc.call_args, call("wake"))
 
-    def test_running_standby_defers_normal_wake_but_not_stop(self):
+    def test_running_standby_defers_normal_wake_and_is_cancelled_on_stop(self):
         api = self.dock_with_ddc()
         api.ddc_result.side_effect = lambda op: None if op == "standby" else 0
         self.poll_docked()
@@ -973,14 +1005,18 @@ class PhysicalIdleTests(unittest.TestCase):
         self.poll_at(1602)
         self.assertEqual(api.ddc.call_args, call("standby"))
         with patch.object(tamper_lock.time, "sleep") as sleep:
-            self.idle.hold.stop()
-        self.assertEqual(api.ddc.call_args, call("wake"))
-        job.wait.assert_not_called()
+            self.idle.stop(permanent=False)
+        self.assertEqual(api.ddc.call_args, call("standby"))
+        job.kill.assert_called_once_with()
+        job.wait.assert_called_once_with(timeout=2)
         sleep.assert_not_called()
+        self.poll_at(1603)
+        self.assertEqual(api.ddc.call_args, call("wake"))
 
     def real_mock_lid(self, api, *, closed=True):
         api.IOPSGetTimeRemainingEstimate.return_value = -2.0
         api.CFBooleanGetValue.return_value = closed
+        api.CFGetTypeID.return_value = api.CFBooleanGetTypeID.return_value = 21
         api.IOServiceOpen.return_value = api.IOConnectCallScalarMethod.return_value = 0
         with patch.object(tamper_lock.ctypes.c_uint32, "in_dll", return_value=4):
             self.idle.lid = hardware.LidControl(api, api, dry_run=False)
@@ -1219,6 +1255,7 @@ class DDCTests(unittest.TestCase):
 
             with (
                 patch.object(ddc, "_DDC_LOCK", marker),
+                patch.object(ddc, "is_console_user", return_value=True),
                 patch("subprocess.Popen", side_effect=launch) as spawn,
             ):
                 hold = tamper_lock._DisplayHold(dry_run=False, lock=lock)
@@ -1230,13 +1267,18 @@ class DDCTests(unittest.TestCase):
                 marker.write_bytes(b"\0")
                 tamper_lock._DisplayHold(dry_run=True, lock=lock).poll_ddc(True)
                 spawn.assert_not_called()
+
+                def mark_locked():
+                    ddc.note_session_locked()
+
+                lock.side_effect = mark_locked
                 tamper_lock._DisplayHold(dry_run=False, lock=lock).poll_ddc(True)
                 spawn.assert_called_once()
                 lock.assert_called_once()
                 panel.assert_called_once_with("wake", 101)
                 self.assertEqual(marker.read_bytes(), b"")
 
-    def test_standby_reserves_the_bus_before_spawn_and_stop_wake_is_detached(self):
+    def test_ddc_reserves_the_bus_before_spawn_and_passes_only_that_lock(self):
         api = Mock()
         api.bus.__enter__ = Mock(return_value=9)
         api.bus.__exit__ = Mock(return_value=False)
@@ -1248,14 +1290,15 @@ class DDCTests(unittest.TestCase):
             patch("subprocess.Popen", api.launch),
         ):
             ddc.launch_ddc("standby")
-            ddc.launch_ddc("wake", live_fd=17)
+            ddc.launch_ddc("wake")
         calls = [c for c in api.mock_calls if c[0] in ("flock", "write", "launch")]
-        self.assertEqual([c[0] for c in calls], ["flock", "write", "launch", "launch"])
+        self.assertEqual([c[0] for c in calls], ["flock", "write", "launch", "flock", "launch"])
         self.assertEqual(calls[0].args, (9, ddc.fcntl.LOCK_EX | ddc.fcntl.LOCK_NB))
         self.assertEqual(calls[1], call.write(9, 1))
         self.assertEqual(calls[2].kwargs["pass_fds"], (9,))
-        self.assertEqual(calls[3].kwargs["pass_fds"], (9, 17))
-        self.assertTrue(calls[3].kwargs["start_new_session"])
+        self.assertEqual(calls[3], calls[0])
+        self.assertEqual(calls[4].kwargs["pass_fds"], (9,))
+        self.assertFalse(calls[4].kwargs.get("start_new_session", False))
         api.flock.side_effect = BlockingIOError
         api.launch.reset_mock()
         with (
@@ -1308,30 +1351,33 @@ class DDCTests(unittest.TestCase):
             api.IOAVServiceWriteI2C.assert_called_once()
             video.assert_not_called()
 
-    def test_ddc_helper_does_not_write_after_console_handoff(self):
-        with (
-            patch.object(ddc.ctypes, "CDLL") as cdll,
-            patch.object(ddc, "is_console_user", return_value=False),
-            self.assertRaisesRegex(RuntimeError, "console user changed"),
-        ):
-            ddc._ddc_panel("wake", 101)
-        cdll.return_value.IOAVServiceWriteI2C.assert_not_called()
+    def test_ddc_helper_does_not_write_after_console_handoff_or_parent_exit(self):
+        for pid, on_console in ((100, False), (1, True)):
+            with (
+                self.subTest(pid=pid, on_console=on_console),
+                patch.object(ddc.ctypes, "CDLL") as cdll,
+                patch.object(ddc, "is_console_user", return_value=on_console),
+                patch.object(os, "getppid", return_value=pid),
+                self.assertRaisesRegex(RuntimeError, "guard exited or console user changed"),
+            ):
+                ddc._ddc_panel("wake", 101)
+            cdll.return_value.IOAVServiceWriteI2C.assert_not_called()
 
-    def test_wake_locks_bus_then_retries_all_discovered_displays(self):
+    def test_wake_on_reserved_bus_retries_all_discovered_displays(self):
         api = Mock()
         api.external_display_ids.side_effect = (frozenset({101}), frozenset({102, 103}))
         api.ddc_panel.side_effect = (False, True, True)
         with (
             patch.object(ddc, "external_display_ids", api.external_display_ids),
             patch.object(ddc, "_ddc_panel", api.ddc_panel),
-            patch.object(ddc.fcntl, "flock", api.flock),
-            patch.object(ddc, "_marker_state", return_value=1),
+            patch.object(ddc, "is_console_user", return_value=True),
+            patch.object(ddc, "_marker_state", return_value=2),
             patch.object(os, "ftruncate", api.clear),
             patch.object(ddc.signal, "alarm", api.alarm),
             patch.object(tamper_lock.time, "sleep", api.sleep),
         ):
             self.assertTrue(ddc._ddc_transfer("wake", 9))
-        self.assertEqual(api.mock_calls[:2], [call.alarm(20), call.flock(9, ddc.fcntl.LOCK_EX)])
+        self.assertEqual(api.mock_calls[0], call.alarm(20))
         self.assertEqual(api.mock_calls[-1], call.clear(9, 0))
         self.assertEqual(api.ddc_panel.call_args_list[0], call("wake", 101))
         self.assertCountEqual(
@@ -1371,6 +1417,7 @@ class HIDTests(unittest.TestCase):
         self.api.IOServiceOpen.return_value = self.api.IOConnectCallScalarMethod.return_value = 0
         self.api.IOConnectCallScalarMethod.__name__ = "IOConnectCallScalarMethod"
         self.api.CFBooleanGetValue.return_value = False
+        self.api.CFGetTypeID.return_value = self.api.CFBooleanGetTypeID.return_value = 21
         self.api.CGGetOnlineDisplayList.side_effect = self.online_displays
         self.api.CGDisplayIsBuiltin.return_value = True
         mock_panel(self, self.api)
@@ -1557,6 +1604,15 @@ class HIDTests(unittest.TestCase):
         self.assertEqual(self.lid_commands(), [(12, 1), (12, 0)])
         self.assertEqual(signal.getsignal(signal.SIGHUP), signal.SIG_IGN)
 
+    def test_managed_observer_relinquishes_when_console_user_changes(self):
+        def handoff():
+            self.active_console.return_value = False
+            return 3
+
+        self.assertIn("relinquishing the live guard", self.stop_monitor(handoff, dry_run=True))
+        self.api.IOServiceOpen.assert_not_called()
+        self.api.CFRunLoopRunInMode.assert_called_once()
+
     def test_managed_guard_restores_lid_sleep_on_console_handoff_without_locking_new_user(self):
         mock_hold_apis(self.api)
         self.api.CFBooleanGetValue.return_value = True
@@ -1577,7 +1633,54 @@ class HIDTests(unittest.TestCase):
         self.lock.assert_not_called()
         self.api.DisplayServicesSetBrightness.assert_called_with(8, 0.625)
 
-    def test_stop_or_restart_locks_before_waking_a_dark_dell(self):
+    def test_uninstall_stop_locks_unknown_laptop_but_not_confirmed_desktop(self):
+        self.api.IORegistryEntryCreateCFProperty.return_value = None
+        for desktop, expected in ((True, []), (False, [call.lock_screen(), call.allow_sleep()])):
+            with self.subTest(desktop=desktop):
+                order = Mock()
+                self.lock.side_effect = order.lock_screen
+
+                def allow_sleep(*_args):
+                    order.allow_sleep()
+                    return 0
+
+                self.api.IOConnectCallScalarMethod.side_effect = allow_sleep
+
+                def interrupt(*_args):
+                    order.reset_mock()
+                    signal.raise_signal(signal.SIGTERM)
+                    return 3
+
+                self.api.CFRunLoopRunInMode.side_effect = interrupt
+                with (
+                    patch.object(hardware, "_is_desktop", return_value=desktop),
+                    self.assertRaises(SystemExit),
+                ):
+                    monitor.run_physical_idle(
+                        tamper_lock.PhysicalIdle(dry_run=False),
+                        managed=True,
+                        uninstall_requested=lambda: True,
+                    )
+                self.assertEqual(order.mock_calls, expected)
+
+    def test_desktop_still_monitors_physical_idle(self):
+        self.api.IORegistryEntryCreateCFProperty.return_value = None
+
+        def touch():
+            self.clock.return_value += 600
+            self.api.IOHIDElementGetUsagePage.return_value = 0x07
+            self.api.IOHIDValueGetIntegerValue.return_value = 1
+            callback = self.api.IOHIDManagerRegisterInputValueCallback.call_args.args[1]
+            callback(None, 0, None, 1)
+            return 3
+
+        with patch.object(hardware, "_is_desktop", return_value=True):
+            self.stop_monitor(touch)
+        self.lock.assert_called_once_with()
+        self.api.IOConnectCallScalarMethod.assert_not_called()
+        self.api.IOServiceOpen.assert_not_called()
+
+    def test_restart_locks_before_waking_a_dark_dell_on_the_next_poll(self):
         self.api.attach_mock(self.lock, "lock_screen")
         self.api.CGDisplayIsBuiltin.return_value = False
         wake, lock = call.ddc("wake"), call.lock_screen()
@@ -1606,6 +1709,9 @@ class HIDTests(unittest.TestCase):
 
         with self.assertRaises(SystemExit):
             self.stop_monitor(stop_while_dark)
+        self.assertEqual([c for c in self.api.mock_calls if c in (lock, wake)], [])
+        self.assertEqual(ddc._DDC_LOCK.read_bytes(), b"\0")
+        self.stop_monitor(3)
         self.assertEqual([c for c in self.api.mock_calls if c in (lock, wake)], [lock, wake])
 
     def test_docked_return_to_ac_prevents_lid_sleep(self):
@@ -1728,7 +1834,7 @@ class HIDTests(unittest.TestCase):
 
     def test_unreadable_lid_keeps_closed_state_until_the_hold_times_out(self):
         mock_hold_apis(self.api)
-        self.api.IORegistryEntryCreateCFProperty.side_effect = then_repeat(7, None, None, 7)
+        self.api.IORegistryEntryCreateCFProperty.side_effect = then_repeat(7, 7, None, None, 7)
         self.api.CFBooleanGetValue.side_effect = then_repeat(True, False)
 
         def after_missing_read(now, releases):
@@ -1747,7 +1853,7 @@ class HIDTests(unittest.TestCase):
         mock_hold_apis(self.api)
         self.api.attach_mock(self.lock, "lock_screen")
         self.api.CFBooleanGetValue.return_value = True
-        self.api.IORegistryEntryCreateCFProperty.side_effect = then_repeat(7, None)
+        self.api.IORegistryEntryCreateCFProperty.side_effect = then_repeat(7, 7, None)
         self.api.IOPSGetTimeRemainingEstimate.side_effect = then_repeat(-2.0, 60.0)
         self.assertIn("HID run loop stopped", self.stop_monitor(3))
         brightness, lid, lock, release = (
@@ -2132,7 +2238,7 @@ class HIDTests(unittest.TestCase):
             cleanup = [
                 entry
                 for entry in self.api.method_calls
-                if entry[0] in ("CFMachPortInvalidate", "CFRelease")
+                if entry in (call.CFMachPortInvalidate(2), call.CFRelease(2))
             ]
             self.assertEqual(cleanup, [call.CFMachPortInvalidate(2), call.CFRelease(2)])
 

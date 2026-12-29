@@ -50,25 +50,31 @@ def require_console() -> None:
         raise ServiceError("Use the local console account; switch to it on the Mac first")
 
 
+def is_cli_agent() -> bool:
+    return os.environ.get(_OWNER_KEY) == _OWNER
+
+
 @contextmanager
-def live_guard(*, wait: bool = False) -> Generator[int]:
+def live_guard(*, wait: bool = False, read_only: bool = False) -> Generator[None]:
     # The sticky directory gives all users the same inode without granting write access
     # to someone else's file. Never unlink it, including during uninstall.
     flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
-    try:
-        fd = os.open(_LIVE_LOCK, flags | os.O_CREAT | os.O_EXCL, 0o644)
-    except FileExistsError:
+    if read_only:
         fd = os.open(_LIVE_LOCK, flags)
     else:
         try:
-            os.fchmod(fd, 0o644)  # Keep it readable by the next console user even with umask 077.
-        except OSError:
-            os.close(fd)
-            raise
+            fd = os.open(_LIVE_LOCK, flags | os.O_CREAT | os.O_EXCL, 0o644)
+        except FileExistsError:
+            fd = os.open(_LIVE_LOCK, flags)
+        else:
+            try:
+                os.fchmod(fd, 0o644)  # Keep it readable across users even with umask 077.
+            except OSError:
+                os.close(fd)
+                raise
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             raise ServiceError(f"Not a regular lock file: {_LIVE_LOCK}")
-        # A departing DDC wake helper can hold the lock for up to 20 seconds.
         deadline = time.monotonic() + (25 if wait else 0)
         while True:
             try:
@@ -80,7 +86,7 @@ def live_guard(*, wait: bool = False) -> Generator[int]:
                         "Another live guard or service operation holds the lock"
                     ) from None
                 time.sleep(0.1)
-        yield fd
+        yield
     finally:
         os.close(fd)
 
@@ -140,7 +146,7 @@ class Service:
     def managed_run(self) -> bool:
         job = self.job(require_gui=True)
         managed = job is not None and job.pid == os.getpid()
-        if os.environ.get(_OWNER_KEY) == _OWNER and (
+        if is_cli_agent() and (
             job is None or not managed or not self.owns(job) or not self.configured()
         ):
             raise ServiceError("The CLI-owned job is missing its configuration; no guard started")
@@ -162,7 +168,7 @@ class Service:
 
     def uninstall_requested(self) -> bool:
         # A CLI uninstall holds an exclusive flock on the plist for as long as it is active.
-        if os.environ.get(_OWNER_KEY) != _OWNER:
+        if not is_cli_agent():
             return False
         try:
             with self._configuration_fd() as fd:
@@ -266,7 +272,7 @@ class Service:
                 raise ServiceError("Another uninstall is in progress") from None
             if job:
                 self._unload()
-            with live_guard(wait=True) as live_fd:
+            with live_guard(wait=True):
                 if self.job() or self.external():
                     raise ServiceError(
                         f"{_LABEL} was loaded or configured during removal; no recovery attempted"
@@ -274,13 +280,17 @@ class Service:
                 require_console()
                 if self.configured():
                     self.plist.unlink()  # A failed cleanup must not reactivate it at next login.
-                    guard.restore_after_uninstall(live_fd)
+                    guard.restore_after_uninstall()
         return True
 
     def _unload(self) -> None:
-        result = _launchctl("bootout", self.target)
-        if result.returncode not in (0, errno.EINPROGRESS):
-            raise ServiceError(result.stderr.strip() or f"bootout exited {result.returncode}")
+        try:
+            result = _launchctl("bootout", self.target)
+        except subprocess.TimeoutExpired:
+            pass  # launchd may have accepted the request before the client timed out.
+        else:
+            if result.returncode not in (0, errno.EINPROGRESS):
+                raise ServiceError(result.stderr.strip() or f"bootout exited {result.returncode}")
         # Even a successful bootout can return while launchd is still removing the job.
         deadline = time.monotonic() + 25
         while self.job() is not None:

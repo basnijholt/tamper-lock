@@ -21,7 +21,7 @@ Stop it with Ctrl-C, then read the [user guide](docs/usage.md) before running th
 - `tamper-lock run` starts the live guard in the foreground.
 - `tamper-lock install` installs and starts the per-user service.
 - `tamper-lock status` reports configuration and launchd state, not monitoring health.
-- `tamper-lock uninstall` stops and removes the CLI-managed service and restores normal lid sleep.
+- `tamper-lock uninstall` stops and removes the CLI-managed service, restores normal lid sleep on notebooks, and attempts any pending Dell wake.
 
 `run` and `install` default to 600 idle seconds and 120 seconds of battery grace.
 Dell standby is off unless you pass `--dell-standby` on tested hardware.

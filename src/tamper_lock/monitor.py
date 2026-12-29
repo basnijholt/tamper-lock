@@ -4,11 +4,13 @@ import ctypes
 import logging
 import plistlib
 import signal
+import subprocess
 import sys
 import time
 from collections.abc import Callable, Generator
 from contextlib import ExitStack, contextmanager
 
+from . import hardware
 from .guard import HOLD_API_ERRORS, PhysicalIdle
 from .hardware import (
     CORE_FOUNDATION,
@@ -216,9 +218,10 @@ def run_physical_idle(
 ) -> int:
     ptr, uint = ctypes.c_void_p, ctypes.c_uint32
     stopping = False
+    on_console = hardware.is_console_user if managed and idle.dry_run else idle.on_console
 
     def on_input() -> None:
-        if not stopping and idle.on_console():
+        if not stopping and on_console():
             idle.input()
 
     def stop(_signum, _frame):
@@ -228,11 +231,11 @@ def run_physical_idle(
 
     def stop_guard() -> None:
         permanent = not managed or (uninstall_requested is not None and uninstall_requested())
-        idle.stop(permanent=permanent)
+        idle.stop(permanent=permanent, recover_wake=not managed)
 
     try:
         with ExitStack() as cleanup:
-            if not idle.on_console():
+            if not on_console():
                 logging.warning("Console user changed; no guard started")
                 return 1
             signals: tuple[signal.Signals, ...] = (signal.SIGINT, signal.SIGTERM)
@@ -272,7 +275,7 @@ def run_physical_idle(
                 idle.invalidate_hardware
             )  # No join: pending reads cannot act on their own.
             while not stopping:
-                if not idle.on_console():
+                if not on_console():
                     logging.info("Console user changed; relinquishing the live guard")
                     break
                 idle.poll_hardware(allow_hold=allow_hold)
@@ -284,7 +287,7 @@ def run_physical_idle(
                     if allow_hold and not stopping:
                         raise RuntimeError("HID run loop stopped")
                     run = None
-    except HOLD_API_ERRORS as exc:
+    except (*HOLD_API_ERRORS, subprocess.SubprocessError) as exc:
         logging.warning("Physical idle monitoring unavailable: %s", exc)
         return 1
     if stopping and managed:

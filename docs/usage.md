@@ -22,7 +22,9 @@ No service mode signs in, unlocks, changes native idle-lock preferences, or bypa
 tamper-lock run --idle-seconds 600 --battery-grace-seconds 120
 ```
 
-Stop a live foreground run with Ctrl-C or SIGTERM, or by closing its terminal (SIGHUP); it attempts to restore brightness and allow normal lid sleep, locking first if the lid is closed or its state is unknown.
+Stop a live foreground run with Ctrl-C or SIGTERM, or by closing its terminal (SIGHUP).
+It restores brightness and attempts any owed Dell wake before exiting.
+On a Mac with a lid it also allows normal lid sleep, locking first if the lid is closed or unreadable.
 To run at GUI login instead, stop the foreground process and use:
 
 ```sh
@@ -55,25 +57,32 @@ Without the option, the guard never probes or starts new standby, but may still 
 - If the lock API is unavailable, display sleep is attempted instead; a dark display is **not** proof of a locked session.
 
 The underlying macOS APIs and hardware support vary, and passing a hardware check once does not make this a security boundary.
-Desktop Macs have no lid or battery to manage.
+On an identified desktop Mac, physical-input and hardware monitoring still run, but the guard neither sets lid sleep nor locks just to restore it.
+Missing lid information on a notebook or unrecognized model is treated as unknown, not as proof there is no lid.
 macOS can restore lid sleep independently, for example on an external display disconnect.
 
 ## Restart, upgrade, and removal
 
 A service restart on AC deliberately does not clear the closed-lid override, so the Mac stays available while launchd restarts the guard.
+The outgoing guard stops its monitor helper rather than making the replacement wait for the display.
+The new guard picks up any recorded Dell wake on its next poll.
 To restart an installed service after changing Input Monitoring, use `launchctl kickstart -k "gui/$(id -u)/org.nixos.tamper-lock"` from the logged-in account.
 For permanent removal, open the lid if applicable, log in to Aqua, and run `tamper-lock uninstall` **before** deleting or replacing the Python environment.
 Uninstall unloads only its own job and leaves the log intact.
 A running agent treats uninstall as a permanent stop, requesting a lock before restoring brightness if the lid is closed or its state is unknown.
-Uninstall still attempts to restore normal lid sleep and recover any pending monitor wake if the agent has already exited.
-If uninstall times out while waiting for launchd, keep the lid open and rerun `tamper-lock uninstall`.
-If sleep restoration fails after removal, the service stays removed; keep the lid open and restart the Mac locally before relying on lid sleep.
-If the console switches users during uninstall, return to the original account and retry before deleting the Python environment.
+After launchd finishes unloading the job, uninstall removes its plist and attempts to restore normal lid sleep and complete any pending Dell wake itself.
+If uninstall is interrupted or times out before removing the plist, leave the lid open, return to the original console account and rerun `tamper-lock uninstall` before deleting the Python environment.
+Until the plist is removed, the service may start again at GUI login.
+If recovery fails after plist removal, the command reports failure and the service stays removed.
+Rerunning uninstall after plist removal does not retry recovery.
 To change service options or upgrade safely, uninstall, update the package in the persistent environment, and install again with your chosen flags.
 
 If the guard was killed, manually unloaded, or uninstalled by deleting files, it might not have restored brightness or normal lid sleep.
 Use the brightness-up key or the monitor's controls to recover the display.
-Do not edit or delete `~/.tamper-lock-ddc.lock`; its zero-filled contents record a pending wake that a subsequent live run can recover.
+A failed or timed-out Dell wake leaves its obligation in `~/.tamper-lock-ddc.lock`, so a later live run on the same account can retry when the display is connected.
+Do not edit or delete a valid marker; its contents are zero, one or two NUL bytes.
+Uninstall refuses to use an invalid marker and leaves it untouched.
+If that path contains an unrelated file, preserve it elsewhere after checking it and with the guard stopped, and use the display's controls to wake it manually.
 If normal lid sleep does not return after a clean stop or uninstall, keep the lid open, secure the session, and restart the Mac locally before relying on lid sleep.
 For declarative installations, use the external manager's permanent-stop and power-reset procedure rather than this CLI's uninstall.
 

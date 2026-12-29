@@ -1,20 +1,24 @@
 """Exercise uninstall's real marker handling with fake display and lid APIs."""
 
 import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, call, patch
 
-from tamper_lock import ddc, guard
+from tamper_lock import ddc, guard, service
 
 
 class WakeMarkerTests(unittest.TestCase):
     def setUp(self):
+        self.popen = subprocess.Popen
         self.home = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.marker = self.home / "ddc.lock"
         self.enterContext(patch.object(ddc, "_DDC_LOCK", self.marker))
         self.enterContext(patch.object(guard.hardware, "is_console_user", return_value=True))
+        self.enterContext(patch.object(ddc, "is_console_user", return_value=True))
         self.console = self.enterContext(
             patch.object(guard, "read_screen_locked", return_value=False)
         )
@@ -23,6 +27,7 @@ class WakeMarkerTests(unittest.TestCase):
         self.enterContext(patch.object(guard.ctypes, "CDLL"))
         self.calls = Mock()
         self.lid = self.calls.lid
+        self.lid.has_lid = True
         self.lid.closed.return_value = False
         self.enterContext(patch.object(guard, "LidControl", return_value=self.lid))
         self.enterContext(patch.object(guard, "_lock_screen", self.calls.lock_screen))
@@ -35,7 +40,7 @@ class WakeMarkerTests(unittest.TestCase):
     @staticmethod
     def spawn_child(argv, *, pass_fds, **_kwargs):
         ok = ddc._ddc_transfer(argv[-2], pass_fds[0])
-        return Mock(**{"poll.return_value": int(not ok)})
+        return Mock(**{"poll.return_value": int(not ok), "wait.return_value": int(not ok)})
 
     def test_uninstall_leaves_invalid_marker_and_target_untouched(self):
         self.console.return_value = True  # Also exercise the native-lock marker update.
@@ -58,9 +63,10 @@ class WakeMarkerTests(unittest.TestCase):
                 elif kind == "hardlink":
                     os.link(target, marker)
                 with patch.object(ddc, "_DDC_LOCK", marker):
-                    guard.restore_after_uninstall(17)
                     with self.assertRaises(OSError):
-                        ddc.launch_ddc("standby", live_fd=17)
+                        guard.restore_after_uninstall()
+                    with self.assertRaises(OSError):
+                        ddc.launch_ddc("standby")
                 self.spawn.assert_not_called()
                 self.calls.lock_screen.assert_not_called()
                 self.calls.panel.assert_not_called()
@@ -68,11 +74,20 @@ class WakeMarkerTests(unittest.TestCase):
 
     def test_uninstall_leaves_fifo_marker_untouched(self):
         os.mkfifo(self.marker)
-        guard.restore_after_uninstall(17)
+        with self.assertRaises(OSError):
+            guard.restore_after_uninstall()
         self.spawn.assert_not_called()
         self.assertTrue(self.marker.is_fifo())
 
-    def test_wake_helper_revalidates_marker_after_taking_the_bus_lock(self):
+    def test_uninstall_on_lidless_desktop_does_not_lock_or_set_lid_sleep(self):
+        self.lid.has_lid = False
+        self.lid.closed.return_value = None
+        guard.restore_after_uninstall()
+        self.lid.set_awake.assert_not_called()
+        self.calls.lock_screen.assert_not_called()
+        self.spawn.assert_not_called()
+
+    def test_wake_helper_revalidates_marker_on_reserved_bus(self):
         self.marker.write_bytes(b"ab")
         with self.marker.open("r+b") as bus, self.assertRaises(OSError):
             ddc._ddc_transfer("wake", bus.fileno())
@@ -89,9 +104,129 @@ class WakeMarkerTests(unittest.TestCase):
                 self.calls.reset_mock()
                 self.console.return_value = locked
                 self.marker.write_bytes(content)
-                guard.restore_after_uninstall(17)
+                guard.restore_after_uninstall()
                 self.assertEqual(
                     [c for c in self.calls.mock_calls if c[0] in ("lock_screen", "panel")],
                     expected,
                 )
                 self.assertEqual(self.marker.read_bytes(), b"")
+
+    def test_managed_restart_reaps_real_inflight_wake_before_releasing_live_guard(self):
+        self.enterContext(patch.object(service, "_LIVE_LOCK", self.home / "machine.lock"))
+        self.marker.write_bytes(b"\0\0")
+        idle = guard.PhysicalIdle(dry_run=False)
+        idle.lid = self.lid
+        self.lid.on_ac.return_value = True
+
+        def wedged(_argv, **kwargs):
+            return self.popen(
+                [sys.executable, "-I", "-S", "-c", "import time; time.sleep(60)"], **kwargs
+            )
+
+        with service.live_guard():
+            self.spawn.side_effect = wedged
+            self.assertTrue(idle.hold.start_ddc("wake"))
+            child = idle.hold.ddc_job[1]
+            try:
+                idle.stop(permanent=False)
+                self.assertIsNotNone(child.returncode, "in-flight wake was not reaped")
+                self.spawn.assert_called_once()
+                self.assertEqual(self.marker.read_bytes(), b"\0\0")
+                self.lid.set_awake.assert_not_called()
+            finally:
+                if child.poll() is None:
+                    child.kill()
+                    child.wait(timeout=3)
+        with service.live_guard():
+            self.spawn.side_effect = self.spawn_child
+            replacement = guard.PhysicalIdle(dry_run=False)
+            self.lid.external_count.return_value = 0  # CoreGraphics need not list a dark panel.
+            replacement.lid = self.lid
+            replacement.poll_hardware(allow_hold=False)
+        self.assertEqual(self.marker.read_bytes(), b"")
+
+    def test_uninstall_waits_for_real_wake_child_after_bootout_and_reports_failures(self):
+        self.enterContext(patch.object(service.Path, "home", return_value=self.home))
+        self.enterContext(patch.object(service, "_LIVE_LOCK", self.home / "machine.lock"))
+        self.enterContext(patch.object(service, "_SYSTEM_AGENTS", ()))
+        self.enterContext(patch.object(ddc, "_WAKE_SECONDS", 1))
+        manager = service.Service()
+
+        def launchctl(*args):
+            nonlocal loaded
+            if args[0] == "bootstrap":
+                loaded = True
+            elif args[0] == "bootout":
+                loaded = False
+            elif loaded:
+                return subprocess.CompletedProcess(args, 0, f"\tpath = {manager.plist}\n", "")
+            else:
+                return subprocess.CompletedProcess(args, 1, "", "Could not find service")
+            return subprocess.CompletedProcess(args, 0, "", "")
+
+        self.enterContext(patch.object(service, "_launchctl", side_effect=launchctl))
+        for outcome in ("success", "spawn", "import", "unconfirmed", "hung"):
+            with self.subTest(outcome=outcome):
+                loaded = False
+                manager.install([])
+                self.marker.write_bytes(b"\0")
+                self.calls.lock_screen.reset_mock()
+                gate = self.home / "send-wake"
+                child = None
+
+                def spawn(argv, *, pass_fds, **kwargs):
+                    nonlocal child
+                    self.assertFalse(loaded)
+                    self.assertFalse(manager.plist.exists())
+                    self.calls.lock_screen.assert_called_once_with()
+                    if outcome == "spawn":
+                        raise OSError("could not spawn interpreter")
+                    code = {
+                        "success": "while not os.path.exists(sys.argv[2]): time.sleep(0.01)\n"
+                        "os.ftruncate(int(sys.argv[1]), 0)",
+                        "import": "import not_a_real_tamper_lock_module",
+                        "hung": "time.sleep(60)",
+                        "unconfirmed": "pass",
+                    }[outcome]
+                    child = self.popen(
+                        [
+                            argv[0],
+                            "-I",
+                            "-S",
+                            "-c",
+                            "import os, sys, time\n" + code,
+                            str(pass_fds[0]),
+                            str(gate),
+                        ],
+                        pass_fds=pass_fds,
+                        **kwargs,
+                    )
+                    if outcome == "success":
+                        wait = child.wait
+
+                        def on_wait(*args, **kwargs):
+                            self.assertIsNone(child.returncode)
+                            self.assertEqual(self.marker.read_bytes(), b"\0\0")
+                            gate.touch()  # The real child cannot finish before uninstall waits.
+                            return wait(*args, **kwargs)
+
+                        child.wait = on_wait
+                    return child
+
+                self.spawn.side_effect = spawn
+                try:
+                    if outcome == "success":
+                        self.assertTrue(manager.uninstall())
+                        self.assertEqual(self.marker.read_bytes(), b"")
+                    else:
+                        with self.assertRaisesRegex(OSError, "wake"):
+                            manager.uninstall()
+                        self.assertEqual(self.marker.read_bytes(), b"\0\0")
+                    if child is not None:
+                        self.assertIsNotNone(child.returncode)
+                    self.assertFalse(loaded)
+                    self.assertFalse(manager.plist.exists())
+                finally:
+                    if child is not None and child.poll() is None:
+                        child.kill()
+                        child.wait(timeout=3)

@@ -12,7 +12,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
-from tamper_lock import cli, service
+from tamper_lock import cli, ddc, hardware, service
 
 
 class CLITests(unittest.TestCase):
@@ -21,6 +21,7 @@ class CLITests(unittest.TestCase):
         self.enterContext(patch.object(Path, "home", return_value=self.home))
         self.enterContext(patch.object(sys, "platform", "darwin"))
         self.enterContext(patch.object(service, "_LIVE_LOCK", self.home / "machine.lock"))
+        self.enterContext(patch.object(ddc, "_DDC_LOCK", self.home / "ddc.lock"))
         self.console = self.enterContext(
             patch("tamper_lock.hardware.is_console_user", return_value=True)
         )
@@ -202,6 +203,13 @@ class CLITests(unittest.TestCase):
         self.assertTrue(self.plist.exists())
         self.recover.assert_not_called()
 
+    def test_inactive_cli_agent_exits_quietly_before_contending_for_guard(self):
+        self.console.return_value = False
+        with patch.dict(os.environ, {"TAMPER_LOCK_OWNER": "tamper-lock-cli-v1"}):
+            self.assertEqual(self.invoke("run"), (0, ""))
+        self.assertEqual(self.calls, [])
+        self.guard.assert_not_called()
+
     def test_orphaned_cli_job_cannot_start_the_guard(self):
         for path in (None, str(self.plist)):
             self.job_path, self.pid = path, os.getpid()
@@ -221,6 +229,33 @@ class CLITests(unittest.TestCase):
         self.guard.assert_not_called()
         self.assertEqual(self.invoke("status")[0], 0)
         self.assertEqual(self.invoke("run", "--dry-run")[0], 0)
+
+    def test_managed_observer_enters_the_existing_live_guard_read_only(self):
+        manager = service.Service()
+        manager.install(["--dry-run"])
+        self.pid = os.getpid()
+
+        def run(idle, *, managed, **_kwargs):
+            self.assertTrue(managed)
+            self.assertTrue(idle.dry_run)
+            with self.assertRaisesRegex(service.ServiceError, "holds the lock"):
+                with service.live_guard():
+                    self.fail("managed observer did not acquire the live guard")
+            return 0
+
+        self.guard.side_effect = run
+        with patch.dict(os.environ, {"TAMPER_LOCK_OWNER": "tamper-lock-cli-v1"}):
+            self.assertEqual(self.invoke("run", "--dry-run"), (0, ""))
+            lock = service._LIVE_LOCK
+            lock.unlink()
+            self.assertNotEqual(self.invoke("run", "--dry-run")[0], 0)
+            self.assertFalse(lock.exists())
+        self.guard.assert_called_once()
+
+    def test_install_leaves_desktop_power_and_display_alone(self):
+        with patch.object(hardware.ctypes, "CDLL", side_effect=AssertionError):
+            self.assertEqual(self.invoke("install")[0], 0)
+        self.assertTrue(self.plist.exists())
 
     def test_bootstrap_failure_and_missing_gui_do_not_leave_config(self):
         for no_gui, message in ((True, "Aqua"), (False, "Bootstrap failed")):
@@ -294,6 +329,8 @@ class CLITests(unittest.TestCase):
             nonlocal stopping, polls_remaining
             if args[0] == "bootout":
                 stopping = True
+                if returncode is None:
+                    raise subprocess.TimeoutExpired(args, 15)
                 return subprocess.CompletedProcess(args, returncode, "", "Stopping")
             if stopping and args[0] == "print":
                 if polls_remaining == 0:
@@ -318,6 +355,9 @@ class CLITests(unittest.TestCase):
 
     def test_uninstall_waits_after_bootout_reports_in_progress(self):
         self.assert_async_bootout(errno.EINPROGRESS)
+
+    def test_uninstall_waits_after_bootout_command_times_out(self):
+        self.assert_async_bootout(None)
 
     def test_uninstall_timeout_keeps_config_and_advises_retry(self):
         self.assertEqual(self.invoke("install")[0], 0)
@@ -348,7 +388,7 @@ class CLITests(unittest.TestCase):
         self.bootout_error = False
         self.assertEqual(self.invoke("uninstall")[0], 0)
         self.recover.assert_called_once()
-        self.assertIsInstance(self.recover.call_args.args[0], int)
+        self.recover.assert_called_once_with()
         self.assertIsNone(self.job_path)
         self.assertFalse(self.plist.exists())
         self.assertEqual(log.read_text(), "old log")

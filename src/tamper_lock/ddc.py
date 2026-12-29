@@ -19,6 +19,7 @@ from .hardware import IOKIT, bind, external_display_ids, is_console_user
 # Serializes DDC transfers. Its size says what a dark external display is owed; zero is nothing.
 _DDC_LOCK = Path.home() / ".tamper-lock-ddc.lock"
 WAKE_AND_LOCK, _WAKE = 1, 2
+_WAKE_SECONDS = 20
 
 
 @contextmanager
@@ -41,14 +42,23 @@ def _marker_state(fd: int) -> int:
 
 
 def wake_obligation() -> int:
-    with _open_marker(os.O_RDONLY) as fd:
-        return _marker_state(fd)
+    try:
+        with _open_marker(os.O_RDONLY) as fd:
+            return _marker_state(fd)
+    except FileNotFoundError:
+        return 0
 
 
 def note_session_locked() -> None:
     with _open_marker(os.O_RDWR) as fd:
         if _marker_state(fd) == WAKE_AND_LOCK:
             os.ftruncate(fd, _WAKE)
+
+
+def _require_owner() -> None:
+    # A killed guard cannot reap its child. An orphan must stop, even on the same console.
+    if os.getppid() == 1 or not is_console_user():
+        raise RuntimeError("guard exited or console user changed during DDC transfer")
 
 
 def _ddc_panel(op: str, entry: int) -> bool:
@@ -68,8 +78,7 @@ def _ddc_panel(op: str, entry: int) -> bool:
     read = bind(iokit, "IOAVServiceReadI2C", status, ptr, uint, uint, ptr, uint)
 
     def send(*payload):
-        if not is_console_user():
-            raise RuntimeError("console user changed during DDC transfer")
+        _require_owner()
         frame = bytes((0x80 | len(payload), *payload))
         return write(
             av, 0x37, 0x51, frame + bytes([reduce(xor, frame, 0x6E ^ 0x51)]), len(frame) + 1
@@ -80,6 +89,7 @@ def _ddc_panel(op: str, entry: int) -> bool:
         while True:
             status = send(0x01, code)
             time.sleep(0.05)
+            _require_owner()
             if (
                 not status
                 and not read(av, 0x37, 0x51, reply, len(reply))
@@ -105,34 +115,37 @@ def _ddc_panel(op: str, entry: int) -> bool:
 
 
 def _ddc_transfer(op: str, fd: int) -> bool:
-    signal.alarm(20 if op == "wake" else 5)
+    signal.alarm(_WAKE_SECONDS if op == "wake" else 5)
     if op != "wake":
         ids = external_display_ids(timeout=2)
         return bool(ids and len(ids) == 1 and _ddc_panel(op, next(iter(ids))))
-    fcntl.flock(fd, fcntl.LOCK_EX)
-    if not _marker_state(fd):
-        return True
+    if (owed := _marker_state(fd)) != _WAKE:
+        return owed == 0
     while (ids := external_display_ids(timeout=2)) != frozenset():
+        _require_owner()
         if ids and all(
             [_ddc_panel(op, entry) for entry in ids]
         ):  # Do not skip later panels after a failure.
-            if _marker_state(fd):
+            _require_owner()
+            if _marker_state(fd) == _WAKE:
                 os.ftruncate(fd, 0)
-            return True
+                return True
+            return False
         time.sleep(0.45)
     return False
 
 
-def launch_ddc(op: str, *, live_fd: int | None = None) -> subprocess.Popen | None:
+def launch_ddc(op: str) -> subprocess.Popen | None:
     flags = os.O_RDWR if op == "wake" else os.O_RDWR | os.O_CREAT
     with _open_marker(flags) as fd:
-        # Reserve the bus before spawning so a shutdown wake can never overtake standby.
-        if op != "wake":
-            try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                return None  # Try again on a later poll.
-        _marker_state(fd)
+        # Give the child only the bus lock. Lid/input polling never waits for this lock.
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return None
+        owed = _marker_state(fd)
+        if op == "wake" and owed == WAKE_AND_LOCK:
+            raise OSError("Cannot wake the Dell display before requesting the session lock")
         if op == "standby":
             os.ftruncate(fd, WAKE_AND_LOCK)
         # Add exactly this package root; -S must not depend on venv site discovery.
@@ -149,11 +162,27 @@ def launch_ddc(op: str, *, live_fd: int | None = None) -> subprocess.Popen | Non
                 op,
                 str(fd),
             ],
-            # Keep machine ownership until the helper exits, even if the guard has stopped.
-            pass_fds=(fd,) if live_fd is None else (fd, live_fd),
+            pass_fds=(fd,),
             stderr=subprocess.DEVNULL,
-            start_new_session=op == "wake",
         )
+
+
+def stop_child(child: subprocess.Popen) -> None:
+    if child.poll() is None:
+        child.kill()
+        child.wait(timeout=2)
+
+
+def complete_wake() -> None:
+    child = launch_ddc("wake")
+    if child is None:
+        raise OSError("Dell wake bus is busy")
+    try:
+        status = child.wait(timeout=_WAKE_SECONDS + 1)
+    finally:
+        stop_child(child)
+    if status or wake_obligation():
+        raise OSError(f"Dell wake was not confirmed (helper exit status {status})")
 
 
 def _helper() -> int:

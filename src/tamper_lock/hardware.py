@@ -4,6 +4,7 @@ import ctypes
 import logging
 import os
 import plistlib
+import re
 import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
@@ -209,6 +210,24 @@ _kPMSetClamshellSleepState = 12
 _kIOPSTimeRemainingUnlimited = -2.0
 
 
+def _is_desktop() -> bool:
+    # Apple silicon reports the product name in its firmware device tree. Generic
+    # MacNN,N model IDs alone cannot distinguish desktops from notebooks.
+    entries = _read_ioreg("-p", "IODeviceTree", "-r", "-n", "product", timeout=2)
+    if isinstance(entries, list) and entries and isinstance(entries[0], dict):
+        name = entries[0].get("product-name")
+        if isinstance(name, bytes) and re.match(
+            rb"(?:Mac Studio|Mac mini|Mac Pro|iMac)(?:[ (\x00]|$)", name
+        ):
+            return True
+    # Older machines report a form-factor-specific model identifier.
+    try:
+        model = subprocess.check_output(["/usr/sbin/sysctl", "-n", "hw.model"], timeout=2)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return bool(re.fullmatch(rb"(?:Macmini|MacPro|iMac(?:Pro)?)[0-9]+,[0-9]+", model.strip()))
+
+
 class LidControl:
     """Read lid, power, and displays directly, and prevent lid sleep. Process exit frees the handles."""
 
@@ -224,15 +243,28 @@ class LidControl:
         key = create_cf_string(cf, b"AppleClamshellState")
         read = bind(iokit, "IORegistryEntryCreateCFProperty", ptr, uint, ptr, ptr, uint)
         boolean = bind(cf, "CFBooleanGetValue", ctypes.c_ubyte, ptr)
+        type_id = bind(cf, "CFGetTypeID", ctypes.c_ulong, ptr)
+        bool_id = bind(cf, "CFBooleanGetTypeID", ctypes.c_ulong)
+        release = bind(cf, "CFRelease", None, ptr)
+        # A missing state alone does not mean there is no lid (e.g. a failed lid sensor).
+        value = read(service, key, None, 0)
+        self.has_lid = bool(value) or not _is_desktop()
+        if value:
+            release(value)
 
         def closed() -> bool | None:
-            value = read(service, key, None, 0)  # CFBoolean constants need no release.
-            return bool(boolean(value)) if value else None
+            value = read(service, key, None, 0)
+            if not value:
+                return None
+            try:
+                return bool(boolean(value)) if type_id(value) == bool_id() else None
+            finally:
+                release(value)
 
         self.closed = closed
         self.power_estimate = bind(iokit, "IOPSGetTimeRemainingEstimate", ctypes.c_double)
         self.cg = ctypes.CDLL(CORE_GRAPHICS)
-        if not dry_run:
+        if self.has_lid and not dry_run:
             self.connect = uint()
             task = uint.in_dll(ctypes.CDLL(None), "mach_task_self_")
             self.call = bind(
@@ -250,6 +282,8 @@ class LidControl:
         return len(online_displays(self.cg, builtin=False))
 
     def set_awake(self, awake: bool) -> None:
+        if not self.has_lid:
+            return
         if self.dry_run:
             if awake != self.awake:
                 logging.info("Would %s lid sleep", "prevent" if awake else "allow")

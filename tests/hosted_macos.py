@@ -36,7 +36,6 @@ class HostedCLITests(unittest.TestCase):
         home = self.enterContext(tempfile.TemporaryDirectory())
         self.enterContext(patch.dict(os.environ, HOME=home))
         self.enterContext(chdir(home))
-        self.enterContext(patch.object(service, "_LIVE_LOCK", Path(home) / "machine.lock"))
 
     def test_installed_dry_run_shuts_down_cleanly_on_sighup(self):
         command = [sys.executable, "-I", "-m", "tamper_lock", "run", "--dry-run"]
@@ -61,24 +60,37 @@ class HostedCLITests(unittest.TestCase):
         # Use the real installer and launchd, but with the read-only runtime.
         # The public install command never accepts or silently adds --dry-run.
         manager.install(["--dry-run"])
+
+        def running_with_guard(previous_pid=None):
+            for _ in range(50):
+                job = manager.job(require_gui=True)
+                if job and job.pid and job.pid != previous_pid:
+                    try:
+                        with service.live_guard(read_only=True):
+                            pass
+                    except service.ServiceError as exc:
+                        self.assertIn("holds the lock", str(exc))
+                        return job.pid
+                time.sleep(0.2)
+            self.fail("observer never acquired the live guard")
+
         try:
             record = plistlib.loads(manager.plist.read_bytes())
             self.assertEqual(record["ProgramArguments"][0], sys.executable)
             self.assertEqual(record["ProgramArguments"][-1], "--dry-run")
-            for _ in range(30):
-                status = cli("status")
-                if "CLI service running (PID " in status:
-                    break
-                time.sleep(0.2)
-            else:
-                self.fail(f"observer never started: {status}")
-            self.assertIn("Input Monitoring is not verified", status)
+            first_pid = running_with_guard()
+            self.assertIn("Input Monitoring is not verified", cli("status"))
+            subprocess.run(
+                ["/bin/launchctl", "kickstart", "-k", manager.target], timeout=15, check=True
+            )
+            running_with_guard(previous_pid=first_pid)
         finally:
             # Exercise real launchd and parser; an observer has no lid override to reset.
             with patch("tamper_lock.guard.restore_after_uninstall") as restore:
                 self.assertEqual(command.main(["uninstall"]), 0)
-                restore.assert_called_once()
-        self.assertFalse(manager.plist.exists())
+                restore.assert_called_once_with()
+        with service.live_guard(read_only=True):  # The observer handed the lock back.
+            self.assertFalse(manager.plist.exists())
         self.assertIsNone(manager.job(require_gui=True))
         self.assertTrue(manager.log.is_file())
         self.assertIn("Not configured", cli("status"))

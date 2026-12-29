@@ -7,7 +7,7 @@ import subprocess
 import sys
 from collections.abc import Sequence
 
-from . import guard, monitor, service
+from . import guard, hardware, monitor, service
 
 
 def _seconds(value: str) -> int:
@@ -76,17 +76,19 @@ def main(argv: Sequence[str] | None = None) -> int:
                 print(
                     f"Installed {manager.plist}; see {manager.log} for startup and monitoring warnings."
                 )
-            elif args.dry_run:
+            elif args.dry_run and not service.is_cli_agent():
                 return monitor.run_physical_idle(
                     guard.PhysicalIdle(dry_run=True, settings=settings), managed=False
                 )
             else:
+                if service.is_cli_agent() and not hardware.is_console_user():
+                    return 0  # KeepAlive retries when this account is back on the console.
                 service.require_console()
                 managed = manager.managed_run()
-                with service.live_guard(wait=managed) as live_fd:
+                with service.live_guard(wait=managed, read_only=args.dry_run):
                     managed = manager.managed_run()
                     return monitor.run_physical_idle(
-                        guard.PhysicalIdle(dry_run=False, settings=settings, live_fd=live_fd),
+                        guard.PhysicalIdle(dry_run=args.dry_run, settings=settings),
                         managed=managed,
                         uninstall_requested=manager.uninstall_requested if managed else None,
                     )
