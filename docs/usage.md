@@ -73,9 +73,10 @@ macOS can restore lid sleep independently, for example on an external display di
 ## Restart, upgrade, and removal
 
 A service restart on AC deliberately does not clear the closed-lid override, so the Mac stays available while launchd restarts the guard.
-The outgoing guard stops its monitor helper rather than making the replacement wait for the display.
-The new guard picks up any recorded Dell wake on its next poll.
-To restart an installed service after changing Input Monitoring, use `launchctl kickstart -k "gui/$(id -u)/org.nixos.tamper-lock"` from the logged-in account.
+To restart an installed service after changing Input Monitoring, use `launchctl kill SIGTERM "gui/$(id -u)/org.nixos.tamper-lock"` from the logged-in account.
+SIGTERM lets the outgoing guard restore brightness and stop its monitor helper before launchd restarts it via `KeepAlive`.
+Allow for launchd’s five-second restart throttle.
+The new guard checks for a pending Dell wake on its first poll.
 For permanent removal, open the lid if applicable, log in to Aqua, and run `tamper-lock uninstall` **before** deleting or replacing the Python environment.
 Uninstall unloads only its own job and leaves the log intact.
 A running agent treats uninstall as a permanent stop, requesting a lock before restoring brightness if the lid is closed or its state is unknown.
@@ -89,6 +90,7 @@ To change service options or upgrade safely, uninstall, update the package in th
 If the guard was killed, manually unloaded, or uninstalled by deleting files, it might not have restored brightness or normal lid sleep.
 Use the brightness-up key or the monitor's controls to recover the display.
 A failed or timed-out Dell wake leaves its obligation in `~/.tamper-lock-ddc.lock`, so a later live run on the same account can retry when the display is connected.
+If CoreGraphics reports no external display, the live guard checks IORegistry about every 20 seconds while a wake is pending, so a reconnected panel can recover even if it is still dark.
 Do not edit or delete a valid marker; its contents are zero, one or two NUL bytes.
 Uninstall refuses to use an invalid marker and leaves it untouched.
 If that path contains an unrelated file, preserve it elsewhere after checking it and with the guard stopped, and use the display's controls to wake it manually.

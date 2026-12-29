@@ -23,7 +23,9 @@ class WakeMarkerTests(unittest.TestCase):
             patch.object(guard, "read_screen_locked", return_value=False)
         )
         self.enterContext(patch.object(ddc.signal, "alarm"))
-        self.enterContext(patch.object(ddc, "external_display_ids", return_value=frozenset({101})))
+        self.displays = self.enterContext(
+            patch.object(ddc, "external_display_ids", return_value=frozenset({101}))
+        )
         self.enterContext(patch.object(guard.ctypes, "CDLL"))
         self.calls = Mock()
         self.lid = self.calls.lid
@@ -58,6 +60,52 @@ class WakeMarkerTests(unittest.TestCase):
         lock.assert_called_once()
         self.calls.panel.assert_called_once_with("wake", 101)
         self.assertEqual(self.marker.read_bytes(), b"")
+
+    def test_pending_wake_retries_when_a_dark_reconnect_is_not_online(self):
+        clock = self.enterContext(patch.object(guard.time, "monotonic"))
+        for online, recovered_at in ((0, 140), (1, 121)):
+            with self.subTest(online=online):
+                self.spawn.reset_mock()
+                self.calls.reset_mock()
+                self.displays.return_value = frozenset()
+                self.marker.write_bytes(b"\0")
+                lock = Mock(side_effect=ddc.note_session_locked)
+                hold = guard._DisplayHold(dry_run=False, lock=lock)
+
+                for now in range(100, 121):
+                    clock.return_value = now
+                    hold.poll_ddc(0)
+                self.assertEqual(self.spawn.call_count, 2)  # At startup and once after 20s.
+                self.calls.panel.assert_not_called()
+                self.assertEqual(self.marker.read_bytes(), b"\0\0")
+
+                self.displays.return_value = frozenset({101})
+                for now in range(121, recovered_at):
+                    clock.return_value = now
+                    hold.poll_ddc(0)
+                self.assertEqual(self.spawn.call_count, 2)
+                clock.return_value = recovered_at
+                hold.poll_ddc(online)
+                self.assertEqual(self.spawn.call_count, 3)
+                lock.assert_called_once_with()
+                self.calls.panel.assert_called_once_with("wake", 101)
+                self.assertEqual(self.marker.read_bytes(), b"")
+
+                clock.return_value += 20
+                hold.poll_ddc(0)
+                self.assertEqual(self.spawn.call_count, 3)  # Cleared debt stays quiet.
+
+    def test_background_wake_retry_does_not_undo_deliberate_standby(self):
+        self.marker.write_bytes(b"\0")
+        lock = Mock(side_effect=ddc.note_session_locked)
+        hold = guard._DisplayHold(dry_run=False, lock=lock, dell_standby=True)
+        hold.probed = hold.brightness_checked = True
+        with patch.object(guard.time, "monotonic", side_effect=(100, 120, 140)):
+            for _ in range(3):
+                hold.poll_ddc(0)
+        self.spawn.assert_not_called()
+        lock.assert_not_called()
+        self.assertEqual(self.marker.read_bytes(), b"\0")
 
     def test_uninstall_leaves_invalid_marker_and_target_untouched(self):
         self.console.return_value = True  # Also exercise the native-lock marker update.

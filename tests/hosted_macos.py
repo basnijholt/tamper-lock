@@ -60,7 +60,7 @@ class HostedCLITests(unittest.TestCase):
         manager.install(["--dry-run"])
 
         def running_with_guard(previous_pid=None):
-            for _ in range(50):
+            for _ in range(100):  # Allow for the 5-second launchd throttle and observer startup.
                 job = manager.job(require_gui=True)
                 if job and job.pid and job.pid != previous_pid:
                     try:
@@ -79,7 +79,7 @@ class HostedCLITests(unittest.TestCase):
             first_pid = running_with_guard()
             self.assertIn("Input Monitoring is not verified", cli("status"))
             subprocess.run(
-                ["/bin/launchctl", "kickstart", "-k", manager.target], timeout=15, check=True
+                ["/bin/launchctl", "kill", "SIGTERM", manager.target], timeout=15, check=True
             )
             running_with_guard(previous_pid=first_pid)
         finally:

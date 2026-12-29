@@ -9,7 +9,7 @@ from contextlib import ExitStack, suppress
 from dataclasses import dataclass
 from threading import Thread
 
-from . import hardware
+from . import ddc, hardware
 from .ddc import (
     WAKE_AND_LOCK,
     complete_wake,
@@ -105,7 +105,7 @@ class _DisplayHold:
         self.cleanup = ExitStack()
         self.ddc_job: tuple[str, subprocess.Popen] | None = None
         self.probed: bool | None = None
-        self.first_ddc_poll = True
+        self.next_unlisted_wake: float | None = 0.0  # None after a nonzero or unknown count.
         self.dimmed: float | None = None
 
     def acquire(self) -> None:
@@ -216,9 +216,13 @@ class _DisplayHold:
     def poll_ddc(self, external: int | None, *, single: bool = False) -> None:
         if self.dry_run:
             return
-        # Try recorded debt once at startup even if CoreGraphics misses a dark display.
-        may_wake = self.first_ddc_poll or external != 0
-        self.first_ddc_poll = False
+        now = time.monotonic()
+        retry_at = now + ddc._WAKE_SECONDS
+        # Try at startup, but wait after a disconnect before looking for an unlisted display.
+        if external != 0:
+            self.next_unlisted_wake = None
+        elif self.next_unlisted_wake is None:
+            self.next_unlisted_wake = retry_at
         if self.ddc_job is not None:
             op, child = self.ddc_job
             result = child.poll()
@@ -233,8 +237,13 @@ class _DisplayHold:
                 self.release()
                 self.probed = not result
         with suppress(OSError):
-            if may_wake and not (self.probed and self.brightness_checked) and self.lock_if_owed():
-                self.start_ddc("wake")
+            if not (self.probed and self.brightness_checked) and (
+                self.next_unlisted_wake is None or now >= self.next_unlisted_wake
+            ):
+                if external == 0:
+                    self.next_unlisted_wake = retry_at
+                if self.lock_if_owed():
+                    self.start_ddc("wake")
         with suppress(OSError):
             if (
                 self.dell_standby
