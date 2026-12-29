@@ -9,6 +9,7 @@ import tempfile
 import threading
 import unittest
 import weakref
+from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import Mock, call, patch
@@ -1509,29 +1510,37 @@ class HIDTests(unittest.TestCase):
                 ],
             )
 
-    def test_foreground_interrupt_locks_restores_brightness_then_allows_sleep_on_ac(self):
+    def test_terminal_interrupt_or_uninstall_locks_before_restoring_brightness_on_ac(self):
         mock_hold_apis(self.api)
         self.api.CFBooleanGetValue.return_value = True
         self.api.attach_mock(self.lock, "lock_screen")
+        for managed in (False, True):
+            with self.subTest(managed=managed):
+                self.api.reset_mock()
+                uninstalling = False
 
-        def interrupt(*_args):
-            signal.raise_signal(signal.SIGINT)
-            return 3
+                def interrupt(*_args):
+                    nonlocal uninstalling
+                    uninstalling = managed
+                    signal.raise_signal(signal.SIGTERM if managed else signal.SIGINT)
+                    return 3
 
-        self.api.CFRunLoopRunInMode.side_effect = interrupt
-        self.assertEqual(
-            monitor.run_physical_idle(
-                tamper_lock.PhysicalIdle(dry_run=False),
-                managed=False,
-            ),
-            0,
-        )
-        self.assertEqual(self.lid_commands(), [(12, 1), (12, 0)])
-        names = ("lock_screen", "DisplayServicesSetBrightness", "IOConnectCallScalarMethod")
-        self.assertEqual(
-            [c[0] for c in self.api.mock_calls if c[0] in names],
-            [names[1], names[2], names[0], names[1], names[2]],
-        )
+                self.api.CFRunLoopRunInMode.side_effect = interrupt
+                with self.assertRaises(SystemExit) if managed else nullcontext():
+                    self.assertEqual(
+                        monitor.run_physical_idle(
+                            tamper_lock.PhysicalIdle(dry_run=False),
+                            managed=managed,
+                            uninstall_requested=lambda: uninstalling,
+                        ),
+                        0,
+                    )
+                self.assertEqual(self.lid_commands(), [(12, 1), (12, 0)])
+                names = ("lock_screen", "DisplayServicesSetBrightness", "IOConnectCallScalarMethod")
+                self.assertEqual(
+                    [c[0] for c in self.api.mock_calls if c[0] in names],
+                    [names[1], names[2], names[0], names[1], names[2]],
+                )
 
     def test_terminal_hangup_restores_lid_sleep_on_ac(self):
         # Ignore SIGHUP outside the guard so a regression cannot kill the test runner.

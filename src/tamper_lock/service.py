@@ -150,6 +150,29 @@ class Service:
             raise ServiceError(f"{_LABEL} is already configured or loaded; use its service manager")
         return False
 
+    @contextmanager
+    def _configuration_fd(self) -> Generator[int]:
+        fd = os.open(self.plist, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise ServiceError(f"Not a regular configuration file: {self.plist}")
+            yield fd
+        finally:
+            os.close(fd)
+
+    def uninstall_requested(self) -> bool:
+        # A CLI uninstall holds an exclusive flock on the plist for as long as it is active.
+        if os.environ.get(_OWNER_KEY) != _OWNER:
+            return False
+        try:
+            with self._configuration_fd() as fd:
+                fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        except (OSError, ServiceError):
+            pass
+        return False
+
     def owns(self, job: Job) -> bool:
         return (
             job.path is not None
@@ -236,28 +259,36 @@ class Service:
         if not owned:
             return False
         require_console()
-        if job:
-            result = _launchctl("bootout", self.target)
-            if result.returncode not in (0, errno.EINPROGRESS):
-                raise ServiceError(result.stderr.strip() or f"bootout exited {result.returncode}")
-            # Even a successful bootout can return while launchd is still removing the job.
-            deadline = time.monotonic() + 25
-            while self.job() is not None:
-                if time.monotonic() >= deadline:
+        with self._configuration_fd() as fd:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise ServiceError("Another uninstall is in progress") from None
+            if job:
+                self._unload()
+            with live_guard(wait=True) as live_fd:
+                if self.job() or self.external():
                     raise ServiceError(
-                        "Timed out waiting for launchd; keep the lid open and rerun uninstall"
+                        f"{_LABEL} was loaded or configured during removal; no recovery attempted"
                     )
-                time.sleep(0.2)
-        with live_guard(wait=True) as live_fd:
-            if self.job() or self.external():
-                raise ServiceError(
-                    f"{_LABEL} was loaded or configured during removal; no recovery attempted"
-                )
-            require_console()
-            if self.configured():
-                self.plist.unlink()  # A failed cleanup must not reactivate the agent at next login.
-                guard.restore_after_uninstall(live_fd)
+                require_console()
+                if self.configured():
+                    self.plist.unlink()  # A failed cleanup must not reactivate it at next login.
+                    guard.restore_after_uninstall(live_fd)
         return True
+
+    def _unload(self) -> None:
+        result = _launchctl("bootout", self.target)
+        if result.returncode not in (0, errno.EINPROGRESS):
+            raise ServiceError(result.stderr.strip() or f"bootout exited {result.returncode}")
+        # Even a successful bootout can return while launchd is still removing the job.
+        deadline = time.monotonic() + 25
+        while self.job() is not None:
+            if time.monotonic() >= deadline:
+                raise ServiceError(
+                    "Timed out waiting for launchd; keep the lid open and rerun uninstall"
+                )
+            time.sleep(0.2)
 
 
 def check_persistent_python() -> None:

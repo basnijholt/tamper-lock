@@ -208,7 +208,12 @@ _kIOHIDAccessTypeGranted = 0
 _kCFRunLoopRunTimedOut = 3
 
 
-def run_physical_idle(idle: PhysicalIdle, *, managed: bool) -> int:
+def run_physical_idle(
+    idle: PhysicalIdle,
+    *,
+    managed: bool,
+    uninstall_requested: Callable[[], bool] | None = None,
+) -> int:
     ptr, uint = ctypes.c_void_p, ctypes.c_uint32
     stopping = False
 
@@ -221,6 +226,10 @@ def run_physical_idle(idle: PhysicalIdle, *, managed: bool) -> int:
         nonlocal stopping
         stopping = True
 
+    def stop_guard() -> None:
+        permanent = not managed or (uninstall_requested is not None and uninstall_requested())
+        idle.stop(permanent=permanent)
+
     try:
         with ExitStack() as cleanup:
             if not idle.on_console():
@@ -232,7 +241,7 @@ def run_physical_idle(idle: PhysicalIdle, *, managed: bool) -> int:
             for signum in signals:
                 previous_handler = signal.signal(signum, stop)
                 cleanup.callback(signal.signal, signum, previous_handler)
-            cleanup.callback(idle.stop, permanent=not managed)
+            cleanup.callback(stop_guard)
             hid = ctypes.CDLL(IOKIT)
             cf = ctypes.CDLL(CORE_FOUNDATION)
             try:

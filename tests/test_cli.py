@@ -263,6 +263,27 @@ class CLITests(unittest.TestCase):
         self.assertFalse(self.plist.exists())
         self.assertIsNone(self.job_path)
 
+    def test_uninstall_request_is_visible_to_running_cli_agent_until_bootout_finishes(self):
+        self.assertEqual(self.invoke("install")[0], 0)
+        self.pid = os.getpid()
+        with patch.dict(os.environ, {"TAMPER_LOCK_OWNER": "tamper-lock-cli-v1"}):
+            self.assertEqual(self.invoke("run")[0], 0)
+            requested = self.guard.call_args.kwargs["uninstall_requested"]
+            self.assertFalse(requested())
+
+            def observe_request(*args):
+                if args[0] == "bootout":
+                    self.assertTrue(requested())
+                return self.launchctl(*args)
+
+            service._launchctl.side_effect = observe_request
+            self.bootout_error = True
+            self.assertNotEqual(self.invoke("uninstall")[0], 0)
+            self.assertFalse(requested())  # A failed bootout must not change later restarts.
+            self.bootout_error = False
+            self.assertEqual(self.invoke("uninstall")[0], 0)
+            self.assertFalse(requested())
+
     def assert_async_bootout(self, returncode):
         self.assertEqual(self.invoke("install")[0], 0)
         self.pid = 123

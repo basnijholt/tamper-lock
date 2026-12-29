@@ -63,7 +63,9 @@ macOS can restore lid sleep independently, for example on an external display di
 A service restart on AC deliberately does not clear the closed-lid override, so the Mac stays available while launchd restarts the guard.
 To restart an installed service after changing Input Monitoring, use `launchctl kickstart -k "gui/$(id -u)/org.nixos.tamper-lock"` from the logged-in account.
 For permanent removal, open the lid if applicable, log in to Aqua, and run `tamper-lock uninstall` **before** deleting or replacing the Python environment.
-Uninstall unloads only its own job, attempts to restore normal lid sleep and recover any pending monitor wake, and leaves the log intact.
+Uninstall unloads only its own job and leaves the log intact.
+A running agent treats uninstall as a permanent stop, requesting a lock before restoring brightness if the lid is closed or its state is unknown.
+Uninstall still attempts to restore normal lid sleep and recover any pending monitor wake if the agent has already exited.
 If uninstall times out while waiting for launchd, keep the lid open and rerun `tamper-lock uninstall`.
 If sleep restoration fails after removal, the service stays removed; keep the lid open and restart the Mac locally before relying on lid sleep.
 If the console switches users during uninstall, return to the original account and retry before deleting the Python environment.

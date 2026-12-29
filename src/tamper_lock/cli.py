@@ -88,6 +88,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     return monitor.run_physical_idle(
                         guard.PhysicalIdle(dry_run=False, settings=settings, live_fd=live_fd),
                         managed=managed,
+                        uninstall_requested=manager.uninstall_requested if managed else None,
                     )
     except (OSError, service.ServiceError, subprocess.SubprocessError) as exc:
         print(f"tamper-lock: {exc}", file=sys.stderr)
