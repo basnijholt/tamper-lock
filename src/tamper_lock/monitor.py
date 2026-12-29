@@ -209,6 +209,7 @@ def _watch_pointer_events(cf, current_loop, mode, on_input: Callable[[], None]) 
 _kIOHIDRequestTypeListenEvent = 1
 _kIOHIDAccessTypeGranted = 0
 _kCFRunLoopRunTimedOut = 3
+_MANAGED_WAKE_TIMEOUT = 4  # Allow for the helper's 2s display lookup and first wake attempt.
 
 
 def run_physical_idle(
@@ -232,7 +233,11 @@ def run_physical_idle(
 
     def stop_guard() -> None:
         permanent = not managed or (uninstall_requested is not None and uninstall_requested())
-        idle.stop(permanent=permanent, recover_wake=not managed)
+        idle.stop(
+            permanent=permanent,
+            recover_wake=not managed,
+            wake_timeout=_MANAGED_WAKE_TIMEOUT if stopping and not permanent else None,
+        )
 
     try:
         with ExitStack() as cleanup:

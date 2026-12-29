@@ -292,21 +292,29 @@ class PhysicalIdle:
     def on_console(self) -> bool:
         return self.dry_run or hardware.is_console_user()
 
-    def stop(self, *, permanent: bool, recover_wake: bool = False) -> None:
-        # A managed replacement recovers outstanding wake debt on its next poll.
+    def stop(
+        self, *, permanent: bool, recover_wake: bool = False, wake_timeout: float | None = None
+    ) -> None:
         with ExitStack() as cleanup:
             if recover_wake and not self.dry_run:
                 cleanup.callback(self._restore_wake)
-            cleanup.callback(self._restore_lid_and_hold, permanent=permanent)
-            self.hold.cancel_ddc()
+            try:
+                self.hold.cancel_ddc()
+                # A managed stop should not start another wake unless the old helper is gone.
+                if not recover_wake and wake_timeout is not None and not self.dry_run:
+                    cleanup.callback(self._restore_wake, timeout=wake_timeout)
+            finally:
+                self._restore_lid_and_hold(permanent=permanent)
 
-    def _restore_wake(self) -> None:
+    def _restore_wake(self, *, timeout: float | None = None) -> None:
         if self.on_console():
             try:
                 if self.hold.lock_if_owed():
-                    complete_wake()
+                    complete_wake(timeout=timeout)
             except (OSError, subprocess.SubprocessError) as exc:
-                raise OSError(f"Dell wake recovery failed: {exc}") from exc
+                if timeout is None:
+                    raise OSError(f"Dell wake recovery failed: {exc}") from exc
+                logging.warning("Dell wake recovery failed: %s", exc)
 
     def _restore_lid_and_hold(self, *, permanent: bool) -> None:
         self.check_console()  # Record any native lock before display cleanup.

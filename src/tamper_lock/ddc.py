@@ -173,12 +173,12 @@ def stop_child(child: subprocess.Popen) -> None:
         child.wait(timeout=2)
 
 
-def complete_wake() -> None:
+def complete_wake(*, timeout: float | None = None) -> None:
     child = launch_ddc("wake")
     if child is None:
         raise OSError("Dell wake bus is busy")
     try:
-        status = child.wait(timeout=WAKE_SECONDS + 1)
+        status = child.wait(timeout=WAKE_SECONDS + 1 if timeout is None else timeout)
     finally:
         stop_child(child)
     if status or wake_obligation():

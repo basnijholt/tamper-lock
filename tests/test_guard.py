@@ -1571,7 +1571,9 @@ class HIDTests(unittest.TestCase):
             self.console.side_effect = switch_console_during_read
             return 3
 
-        self.stop_monitor(next_poll)
+        with patch.object(tamper_lock, "complete_wake") as wake:
+            self.stop_monitor(next_poll)
+        wake.assert_not_called()
         self.assertEqual(ddc._DDC_LOCK.read_bytes(), b"\0")
         self.api.ddc.assert_not_called()
         self.assertEqual(self.lid_commands(), [(12, 1), (12, 0)])
@@ -1642,19 +1644,59 @@ class HIDTests(unittest.TestCase):
                 ddc._DDC_LOCK.write_bytes(owed)
                 self.stop_monitor(3)
                 self.assertEqual([c for c in self.api.mock_calls if c in (lock, wake)], expected)
-        self.api.reset_mock()
 
-        def stop_while_dark():
+    def stop_with_pending_wake(self):
+        self.api.CGDisplayIsBuiltin.return_value = False
+        self.api.CFBooleanGetValue.return_value = True
+
+        def stop_while_dark(*_args):
             ddc._DDC_LOCK.write_bytes(b"\0")
             signal.raise_signal(signal.SIGTERM)
             return 3
 
+        self.api.CFRunLoopRunInMode.side_effect = stop_while_dark
         with self.assertRaises(SystemExit):
-            self.stop_monitor(stop_while_dark)
-        self.assertEqual([c for c in self.api.mock_calls if c in (lock, wake)], [])
-        self.assertEqual(ddc._DDC_LOCK.read_bytes(), b"\0")
-        self.stop_monitor(3)
+            self.run_monitor()
+
+    def test_managed_sigterm_locks_then_completes_wake_without_a_replacement(self):
+        self.api.attach_mock(self.lock, "lock_screen")
+
+        def complete_wake(*_args, **_kwargs):
+            self.assertEqual(ddc._DDC_LOCK.read_bytes(), b"\0\0")
+            self.api.ddc("wake")
+            ddc._DDC_LOCK.write_bytes(b"")
+
+        with patch.object(tamper_lock, "complete_wake", side_effect=complete_wake):
+            self.stop_with_pending_wake()
+        wake, lock = call.ddc("wake"), call.lock_screen()
         self.assertEqual([c for c in self.api.mock_calls if c in (lock, wake)], [lock, wake])
+        self.assertEqual(ddc._DDC_LOCK.read_bytes(), b"")
+
+    def test_managed_sigterm_times_out_and_reaps_wake_before_replacement_retries(self):
+        child = Mock(**{"poll.return_value": None})
+        child.wait.side_effect = (subprocess.TimeoutExpired("wake", 3), -signal.SIGKILL)
+        with (
+            patch.object(ddc, "launch_ddc", return_value=child) as launch,
+            patch.object(tamper_lock.logging, "warning") as warn,
+        ):
+            self.stop_with_pending_wake()
+        launch.assert_called_once_with("wake")
+        timeout = child.wait.call_args_list[0].kwargs["timeout"]
+        self.assertGreater(timeout, 0)
+        self.assertLessEqual(timeout, 5)
+        self.assertEqual(
+            child.method_calls,
+            [call.wait(timeout=timeout), call.poll(), call.kill(), call.wait(timeout=2)],
+        )
+        warn.assert_called_once()
+        self.assertIn("wake", str(warn.call_args).lower())
+        self.assertEqual(ddc._DDC_LOCK.read_bytes(), b"\0\0")
+        self.assertEqual(self.lid_commands(), [(12, 1)])  # Leave the AC override set.
+
+        self.stop_monitor(3)
+        self.api.ddc.assert_called_once_with("wake")
+        self.lock.assert_called_once_with()
+        self.assertEqual(ddc._DDC_LOCK.read_bytes(), b"")
 
     def test_docked_return_to_ac_prevents_lid_sleep(self):
         self.api.CGDisplayIsBuiltin.return_value = False

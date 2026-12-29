@@ -79,8 +79,9 @@ Open the lid before a planned restart or stop, if applicable.
 A service restart on AC deliberately does not clear the closed-lid override, so the Mac stays available while launchd restarts the guard.
 To restart an installed service after changing Input Monitoring, use `launchctl kill SIGTERM "gui/$(id -u)/org.nixos.tamper-lock"` from the logged-in account.
 SIGTERM lets the outgoing guard attempt brightness restoration and stop its monitor helper before launchd restarts it via `KeepAlive`.
+Except during CLI uninstall, a managed signal stop also makes a brief, best-effort attempt to complete any pending Dell wake, requesting a lock first if one is still owed.
 Allow for launchd’s five-second restart throttle.
-The new guard checks for a pending Dell wake on its first poll.
+If a replacement starts, its first poll checks for any remaining Dell wake.
 For permanent removal, open the lid if applicable, log in to Aqua, and run `tamper-lock uninstall` **before** deleting or replacing the Python environment.
 Uninstall unloads only its own job and leaves the log intact.
 A running agent treats uninstall as a permanent stop, requesting a lock before attempting to restore brightness if the lid is closed or its state is unknown.
@@ -94,14 +95,16 @@ To change service options or upgrade safely, uninstall, update the package in th
 If the guard was killed, manually unloaded, or uninstalled by deleting files, it might not have restored brightness or normal lid sleep.
 Brightness restoration is best effort, and the saved level is kept only in the running guard process.
 If the built-in panel is unavailable during a restart or stop, it can stay at zero brightness after you reopen the lid.
-Use the brightness-up key for the built-in panel or the monitor's own controls for an external display.
+Use the brightness-up key if the built-in panel stays dark.
+If the Dell wake does not complete, use the monitor's own controls.
 A failed or timed-out Dell wake leaves its obligation in `~/.tamper-lock-ddc.lock`, so a later live run on the same account can retry when the display is connected.
 If CoreGraphics reports no external display, the live guard checks IORegistry about every 20 seconds while a wake is pending, so a reconnected panel can recover even if it is still dark.
 Do not edit or delete a valid marker; its contents are zero, one or two NUL bytes.
 Uninstall refuses to use an invalid marker and leaves it untouched.
 If that path contains an unrelated file, preserve it elsewhere after checking it and with the guard stopped, and use the display's controls to wake it manually.
 If normal lid sleep does not return after a clean stop or uninstall, keep the lid open, secure the session, and restart the Mac locally before relying on lid sleep.
-For declarative installations, use the external manager's permanent-stop and power-reset procedure rather than this CLI's uninstall.
+For permanent removal of a declarative installation, use the external manager rather than this CLI's uninstall.
+The best-effort Dell wake does not reset the AC lid-sleep override, so follow the external manager's power-reset procedure separately.
 
 A declarative owner can invoke the same guard directly with its pinned interpreter (add `--dell-standby` only on compatible hosts):
 
