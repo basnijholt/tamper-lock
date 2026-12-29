@@ -33,7 +33,7 @@ class CLITests(unittest.TestCase):
         self.foreign = self.home / "external/org.nixos.tamper-lock.plist"
         self.job_path, self.pid = None, None
         self.calls = []
-        self.bootstrap_error = self.bootout_error = self.no_gui = False
+        self.bootstrap_error = self.bootstrap_timeout = self.bootout_error = self.no_gui = False
         self.enterContext(patch.object(service, "_launchctl", side_effect=self.launchctl))
         self.enterContext(patch.object(service, "check_persistent_python"))
         self.guard = self.enterContext(
@@ -58,6 +58,8 @@ class CLITests(unittest.TestCase):
                 rc, err = 5, "Bootstrap failed"
             else:
                 self.job_path = args[-1]
+                if self.bootstrap_timeout:
+                    raise subprocess.TimeoutExpired(args, 15)
         elif args[0] == "bootout":
             if self.bootout_error:
                 rc, err = 5, "Boot-out failed"
@@ -258,17 +260,43 @@ class CLITests(unittest.TestCase):
             self.assertIn(message, out)
             self.assertFalse(self.plist.exists())
 
-    def test_bootstrap_timeout_after_acceptance_unloads_our_job(self):
-        def accept_then_time_out(*args):
-            result = self.launchctl(*args)
-            if args[0] == "bootstrap":
-                raise subprocess.TimeoutExpired(args, 15)
-            return result
-
-        service._launchctl.side_effect = accept_then_time_out
-        self.assertNotEqual(self.invoke("install")[0], 0)
+    def test_bootstrap_timeout_after_acceptance_waits_for_our_job_to_unload(self):
+        self.bootstrap_timeout = True
+        self.defer_bootout(0)
+        code, output = self.invoke("install")
+        self.assertNotEqual(code, 0)
+        self.assertIn("timed out after 15", output)
         self.assertFalse(self.plist.exists())
         self.assertIsNone(self.job_path)
+        self.guard.assert_not_called()
+        self.recover.assert_not_called()
+
+    def test_bootstrap_timeout_with_failed_bootout_advises_fresh_login(self):
+        self.bootstrap_timeout = self.bootout_error = True
+        code, output = self.invoke("install")
+        self.assertNotEqual(code, 0)
+        self.assertFalse(self.plist.exists())
+        self.assertEqual(self.job_path, str(self.plist))
+        self.assertIn("timed out after 15", output)
+        self.assertIn("Boot-out failed", output)
+        self.assertRegex(output.lower(), r"(?s)log out.*log (?:back )?in.*retry")
+
+        self.calls.clear()
+        self.pid = os.getpid()
+        with patch.dict(os.environ, _CLI_AGENT):
+            self.assertNotEqual(self.invoke("run")[0], 0)
+        self.assertNotEqual(self.invoke("install")[0], 0)
+        self.assertNotEqual(self.invoke("uninstall")[0], 0)
+        self.assertNotIn("bootout", [call[0] for call in self.calls])
+        self.assertFalse(self.plist.exists())
+
+        self.job_path = self.pid = None  # Logging out clears the old GUI job.
+        self.bootstrap_timeout = self.bootout_error = False
+        code, output = self.invoke("install")
+        self.assertEqual(code, 0, output)
+        self.assertTrue(self.plist.exists())
+        self.assertEqual(self.job_path, str(self.plist))
+        self.guard.assert_not_called()
         self.recover.assert_not_called()
 
     def test_install_refuses_log_symlink_without_touching_target(self):
@@ -312,9 +340,7 @@ class CLITests(unittest.TestCase):
             self.assertEqual(self.invoke("uninstall")[0], 0)
             self.assertFalse(requested())
 
-    def assert_async_bootout(self, returncode):
-        self.assertEqual(self.invoke("install")[0], 0)
-        self.pid = 123
+    def defer_bootout(self, returncode):
         polls_remaining = 2
         stopping = False
 
@@ -333,13 +359,16 @@ class CLITests(unittest.TestCase):
                     self.recover.assert_not_called()
             return self.launchctl(*args)
 
-        with (
-            patch.object(service, "_launchctl", side_effect=async_bootout),
-            patch.object(service.time, "sleep"),
-        ):
-            code, output = self.invoke("uninstall")
+        self.enterContext(patch.object(service, "_launchctl", side_effect=async_bootout))
+        self.enterContext(patch.object(service.time, "sleep"))
+
+    def assert_async_bootout(self, returncode):
+        self.assertEqual(self.invoke("install")[0], 0)
+        self.pid = 123
+        self.defer_bootout(returncode)
+        code, output = self.invoke("uninstall")
         self.assertEqual(code, 0, output)
-        self.assertEqual(polls_remaining, 0)
+        self.assertIsNone(self.job_path)
         self.assertFalse(self.plist.exists())
         self.recover.assert_called_once()
 

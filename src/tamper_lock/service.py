@@ -239,13 +239,24 @@ class Service:
                         raise ServiceError(
                             result.stderr.strip() or f"bootstrap exited {result.returncode}"
                         )
-                except BaseException:
+                except BaseException as bootstrap_error:
                     self.plist.unlink()
                     # bootstrap can time out or be interrupted after launchd accepted it.
                     # A child cannot enter the live guard after its plist vanished.
-                    job = self.job()
-                    if job and self.owns(job):
-                        _launchctl("bootout", self.target)
+                    try:
+                        if (job := self.job()) is not None:
+                            if not self.owns(job):
+                                raise ServiceError(
+                                    "launchd reports a job with a different or unknown path"
+                                )
+                            self._unload(timeout_message="Timed out waiting for install rollback")
+                    except (OSError, ServiceError, subprocess.SubprocessError) as rollback_error:
+                        raise ServiceError(
+                            f"{bootstrap_error}\n"
+                            f"Could not confirm launchd job removal: {rollback_error}\n"
+                            "Save your work, fully log out of this account (do not just switch users), "
+                            "then log back in and retry tamper-lock install."
+                        ) from bootstrap_error
                     raise
 
     def uninstall(self) -> bool:
@@ -262,7 +273,9 @@ class Service:
             except BlockingIOError:
                 raise ServiceError("Another uninstall is in progress") from None
             if job:
-                self._unload()
+                self._unload(
+                    timeout_message="Timed out waiting for launchd; keep the lid open and rerun uninstall"
+                )
             with live_guard(wait=True):
                 if self.job() or self.external():
                     raise ServiceError(
@@ -274,7 +287,7 @@ class Service:
                     guard.restore_after_uninstall()
         return True
 
-    def _unload(self) -> None:
+    def _unload(self, *, timeout_message: str) -> None:
         try:
             result = _launchctl("bootout", self.target)
         except subprocess.TimeoutExpired:
@@ -286,9 +299,7 @@ class Service:
         deadline = time.monotonic() + 25
         while self.job() is not None:
             if time.monotonic() >= deadline:
-                raise ServiceError(
-                    "Timed out waiting for launchd; keep the lid open and rerun uninstall"
-                )
+                raise ServiceError(timeout_message)
             time.sleep(0.2)
 
 

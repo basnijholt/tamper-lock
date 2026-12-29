@@ -43,6 +43,8 @@ tamper-lock status
 
 The installer creates `~/Library/LaunchAgents/tamper-lock.plist` with launchd label `org.nixos.tamper-lock` and logs to `~/Library/Logs/tamper-lock.log`.
 It refuses to replace an existing job or file; if nix-darwin owns the service, use nix-darwin instead.
+If installation fails while loading the job, the installer removes its plist and tries to unload any job it registered.
+If it cannot confirm removal, save your work, fully log out of the account that ran the installer (do not just switch users), then log back in and retry `tamper-lock install`.
 `status` reports configuration, whether a job is loaded, and its PID if running.
 A PID is not proof that Input Monitoring or any other macOS operation works.
 Only one live guard can change the Mac’s hardware at a time, even when multiple users are logged in.
