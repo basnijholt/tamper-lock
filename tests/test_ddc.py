@@ -15,7 +15,7 @@ from tamper_lock import ddc, hardware
 
 class DDCTests(unittest.TestCase):
     def setUp(self):
-        isolate_marker(self)
+        self.marker = isolate_marker(self)
 
     def test_ddc_reserves_the_bus_before_spawn_and_passes_only_that_lock(self):
         api = Mock()
@@ -95,6 +95,36 @@ class DDCTests(unittest.TestCase):
             ):
                 ddc._ddc_panel("wake", 101)
             cdll.return_value.IOAVServiceWriteI2C.assert_not_called()
+
+    def test_wake_retries_after_i2c_failure_and_preserves_debt_if_the_display_disappears(self):
+        wake_due = b"\0\0"  # The lock was requested, but the display is still dark.
+        self.marker.write_bytes(wake_due)
+        attached = frozenset({101})
+        api = Mock()
+        api.IOAVServiceWriteI2C.side_effect = (0, 0, 0, 0)
+        failures = iter((-1, -1))
+
+        def failed_read(_av, _address, _data_address, reply, _size):
+            # Even a valid-looking power-on reply must be ignored when I2C reports failure.
+            reply[:] = bytes.fromhex("6e 88 02 00 d6 00 00 00 00 01 63")
+            return next(failures)
+
+        api.IOAVServiceReadI2C.side_effect = failed_read
+        with (
+            self.marker.open("r+b") as bus,
+            patch.object(
+                hardware, "external_display_ids", side_effect=(attached, attached, frozenset())
+            ),
+            patch.object(hardware, "is_console_user", return_value=True),
+            patch.object(os, "getppid", return_value=100),
+            patch.object(ctypes, "CDLL", return_value=api),
+            patch.object(signal, "alarm"),
+            patch.object(time, "sleep"),
+        ):
+            self.assertFalse(ddc._ddc_transfer("wake", bus.fileno()))
+        frames = [c.args[3][1:-1] for c in api.IOAVServiceWriteI2C.call_args_list]
+        self.assertEqual(frames, [b"\x03\xd6\x00\x01", b"\x01\xd6"] * 2)
+        self.assertEqual(self.marker.read_bytes(), wake_due)
 
     def test_wake_on_reserved_bus_retries_all_discovered_displays(self):
         api = Mock()

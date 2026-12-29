@@ -23,7 +23,7 @@ class Settings:
 
 
 def _idle_thresholds(elapsed: float, seconds: int, *, allow_hold: bool) -> tuple[bool, bool]:
-    """Return when a sweep is due and whether the full idle threshold has passed."""
+    """Return whether a sweep is due and whether the full idle threshold has passed."""
     full_idle = elapsed >= seconds
     # When we can hold off auto-lock, start sampling early enough to acquire the hold.
     return (elapsed * 2 >= seconds if allow_hold else full_idle), full_idle

@@ -48,10 +48,20 @@ class PersistentPythonTests(unittest.TestCase):
             ):
                 service.check_persistent_python()
 
-    def test_persistent_venv_is_checked_in_isolation_using_its_original_path(self):
+    def test_isolated_import_uses_the_venv_symlink_not_the_base_python(self):
+        venv_python = Path(self._interpreter)
+        base_python = Path("/opt/python/bin/python3")
+        real_resolve = Path.resolve
+
+        def resolve(path, *args, **kwargs):
+            if path == venv_python:
+                return base_python
+            return real_resolve(path, *args, **kwargs)
+
         result = subprocess.CompletedProcess([], 0, stdout=f"{self._package}\n")
         with (
             patch.object(sys, "executable", self._interpreter),
+            patch.object(Path, "resolve", new=resolve),
             patch.object(subprocess, "run", return_value=result) as run,
         ):
             service.check_persistent_python()

@@ -29,9 +29,9 @@ Leaving the session unlocked instead means the next person at the keyboard can u
 > An input or frame can get through, hardware changes can be missed, and a crash or lost permission can leave the desktop exposed.
 > If you need the session secured, lock it normally.
 
-With Tamper Lock running on a supported MacBook plugged into power, start a desktop UI test and walk away.
+With Tamper Lock running, start a desktop UI test on a supported MacBook that's plugged into power but not docked, then walk away.
 The test can keep working in the same session with the built-in display dark.
-By default, if you touch the trackpad after ten minutes without physical input, Tamper Lock requests the native macOS lock.
+By default, if you move the pointer with the trackpad after ten minutes without physical input, Tamper Lock requests the native macOS lock.
 Tamper Lock doesn't lock the Mac just because the timer expires.
 If the MacBook is undocked and on AC, the guard can also keep it awake with its lid closed and request a lock when you open it.
 If you unplug the Mac while it is held closed and undocked, a short battery grace period gives you time to reconnect power before the guard requests a lock and allows lid sleep.
