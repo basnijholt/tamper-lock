@@ -77,6 +77,51 @@ It stays registered through lock and grace expiry but is inactive on battery, so
 It does not wake a sleeping Mac, prevent macOS from dropping to a dark wake, or guarantee that a short unplug and reconnect leaves the session unlocked.
 The guard releases it on lid open, external display attachment (including a dark panel still visible in IORegistry), console handoff, or stop.
 
+## Optional charging wake workaround
+
+During a short outage, reconnecting before battery grace expires cancels the guard's timeout, but macOS can still lock the session independently after a PowerChime charging display wake.
+The optional workaround targets that wake, not the guard's separate AC sleep assertion for recovery after a long outage.
+It does not prevent the guard from requesting a lock when grace expires or unlock a session that is already locked.
+
+This undocumented preference can also suppress the charging sound for the entire macOS account, not just while the lid is closed or the guard is running.
+macOS may ignore the preference or change its behavior in a future update.
+The command is an explicit opt-in; neither the other CLI commands nor guard startup apply it.
+
+Before opting in (or enabling external activation), record both preference scopes as the affected macOS user, without `sudo`:
+
+```sh
+/usr/bin/defaults export com.apple.PowerChime -
+/usr/bin/defaults -currentHost export com.apple.PowerChime -
+```
+
+An unreadable export is not evidence that the keys are absent.
+To opt in as that user, run:
+
+```sh
+tamper-lock suppress-charging-wake
+```
+
+The command writes only the user key `ChimeOnNoHardware` as Boolean true, and only if neither `ChimeOnNoHardware` nor `ChimeOnAllHardware` is present in either scope.
+An existing user Boolean true with no conflicting setting is a no-op.
+Other existing values, conflicting keys, or unreadable exports cause it to refuse without writing.
+The scope checks and write are not atomic, so avoid editing those preferences concurrently.
+
+The command reads back any write, and you can rerun both exports to verify that `ChimeOnNoHardware` is `<true/>` in the user scope and absent in the current-host scope, and that `ChimeOnAllHardware` is absent in both.
+A failed write or verification is reported without retrying or deleting the key; inspect the preferences manually.
+Wait for PowerChime's next normal launch, such as after a fresh login, before testing the effect.
+The command does not quit or restart PowerChime.
+
+Uninstalling Tamper Lock does not undo this account preference.
+For manual rollback, disable any external activation that applies it first, then rerun both exports.
+Only if you know both keys were absent in both scopes before opting in, the key is still owned by this change, and the user value is still Boolean true, delete it as that same user:
+
+```sh
+/usr/bin/defaults delete com.apple.PowerChime ChimeOnNoHardware
+```
+
+If the original state or ownership is uncertain, leave the preference alone.
+PowerChime picks up the rollback on its next normal launch if it honors the preference.
+
 ## Restart, upgrade, and removal
 
 Open the lid before a planned restart or stop, if applicable.
@@ -116,6 +161,8 @@ A declarative owner can invoke the same guard directly with its pinned interpret
 ```sh
 /absolute/path/to/python -I -S /absolute/path/to/tamper-lock/src run
 ```
+
+To opt in declaratively, invoke `suppress-charging-wake` in place of `run` in a separate call as the affected account, not as part of guard startup.
 
 ## Hardware checklist
 

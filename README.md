@@ -67,6 +67,7 @@ See [Getting started](https://tamper-lock.nijho.lt/getting-started/) to use a de
 | `tamper-lock install` | Install and start the per-user LaunchAgent. |
 | `tamper-lock status` | Report configuration and launchd state, not monitoring health. |
 | `tamper-lock uninstall` | Stop and remove the CLI-managed service and attempt to restore lid sleep and complete any pending Dell wake. |
+| `tamper-lock suppress-charging-wake` | Opt in to an [account-wide workaround](https://tamper-lock.nijho.lt/usage/#optional-charging-wake-workaround) that may also mute the charging sound. |
 
 `run` and `install` default to **600 seconds** of physical idle and **120 seconds** of battery grace.
 Dell standby is opt-in with `--dell-standby` and limited to supported MacBooks whose battery reading confirms they are plugged into AC.
