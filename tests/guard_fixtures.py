@@ -14,6 +14,8 @@ from tamper_lock import ddc, hardware, monitor
 from tamper_lock import guard as tamper_lock
 
 HOSTED_MACOS = sys.platform == "darwin" and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
+AC_ASSERTION_TYPE = 3
+AC_ASSERTION = 43
 
 
 def isolate_marker(test):
@@ -42,12 +44,23 @@ def mock_hold_apis(api):
 
         return read
 
-    api.CFStringCreateWithCString.side_effect = itertools.cycle((1, 2))
+    def create(assertion_type, _level, _name, result):
+        result._obj.value = AC_ASSERTION if assertion_type == AC_ASSERTION_TYPE else 42
+        return 0
+
+    strings = {
+        b"PreventUserIdleDisplaySleep": 1,
+        b"Physical idle lock": 2,
+        b"PreventSystemSleep": AC_ASSERTION_TYPE,
+        b"Closed lid AC recovery": 4,
+    }
+    api.CFStringCreateWithCString.side_effect = lambda _alloc, text, _encoding: strings.get(text, 5)
     if api.CGGetOnlineDisplayList.side_effect is None:
         api.CGGetOnlineDisplayList.side_effect = online_displays(8)
         api.CGDisplayIsBuiltin.return_value = True
-    api.IOPMAssertionCreateWithName.side_effect = fill(42)
+    api.IOPMAssertionCreateWithName.side_effect = create
     api.IOPMAssertionCreateWithName.__name__ = "IOPMAssertionCreateWithName"
+    api.IOPMAssertionRelease.__name__ = "IOPMAssertionRelease"
     api.IOPMAssertionRelease.return_value = api.DisplayServicesSetBrightness.return_value = 0
     api.DisplayServicesGetBrightness.side_effect = fill(0.625)
 

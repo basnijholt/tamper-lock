@@ -3,6 +3,7 @@
 import ctypes
 import subprocess
 import unittest
+from contextlib import ExitStack
 from unittest.mock import Mock
 
 from guard_fixtures import HOSTED_MACOS, isolate_marker
@@ -30,13 +31,22 @@ class RealAPITests(unittest.TestCase):
         hold = tamper_lock._DisplayHold(dry_run=False, lock=Mock())
         self.addCleanup(hold.release)
         hold.poll(1000, confirmed=True, dim_due=False)
-        self.assertIn(
-            b"Physical idle lock",
-            subprocess.check_output(("/usr/bin/pmset", "-g", "assertions"), timeout=5),
-        )
-        hold.release()
-        self.assertFalse(hold.failed)
-        self.assertNotIn(
-            b"Physical idle lock",
-            subprocess.check_output(("/usr/bin/pmset", "-g", "assertions"), timeout=5),
-        )
+
+        def assertions():
+            return subprocess.check_output(("/usr/bin/pmset", "-g", "assertions"), timeout=5)
+
+        display = b"Physical idle lock"
+        system = b'PreventSystemSleep named: "Closed lid AC recovery"'
+        with ExitStack() as cleanup:
+            cleanup.callback(
+                tamper_lock._create_assertion(b"PreventSystemSleep", b"Closed lid AC recovery")
+            )
+            current = assertions()
+            self.assertIn(display, current)
+            self.assertIn(system, current)
+            hold.release()
+            self.assertFalse(hold.failed)
+            current = assertions()
+            self.assertNotIn(display, current)
+            self.assertIn(system, current)
+        self.assertNotIn(system, assertions())

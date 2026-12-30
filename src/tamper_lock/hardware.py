@@ -215,7 +215,7 @@ def create_cf_string(cf, text: bytes):
     return ref
 
 
-def online_displays(cg, *, builtin: bool) -> list[int]:
+def online_displays(cg, *, builtin: bool) -> list[int] | None:
     uint = ctypes.c_uint32
     online = bind(
         cg, "CGGetOnlineDisplayList", ctypes.c_int, uint, ctypes.POINTER(uint), ctypes.POINTER(uint)
@@ -224,7 +224,7 @@ def online_displays(cg, *, builtin: bool) -> list[int]:
     displays, count = (uint * 3)(), uint()
     if not online(len(displays), displays, ctypes.byref(count)):
         return [entry for entry in displays[: count.value] if bool(is_builtin(entry)) == builtin]
-    return []
+    return None
 
 
 _kPMSetClamshellSleepState = 12
@@ -299,8 +299,9 @@ class LidControl:
     def on_ac(self) -> bool:
         return self.power_estimate() == _kIOPSTimeRemainingUnlimited
 
-    def external_count(self) -> int:
-        return len(online_displays(self.cg, builtin=False))
+    def external_count(self) -> int | None:
+        displays = online_displays(self.cg, builtin=False)
+        return len(displays) if displays is not None else None
 
     def set_awake(self, awake: bool) -> None:
         if not self.has_lid:

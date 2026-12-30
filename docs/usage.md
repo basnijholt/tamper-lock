@@ -48,7 +48,7 @@ If it cannot confirm removal, save your work, fully log out of the account that 
 `status` reports configuration, whether a job is loaded, and its PID if running.
 A PID is not proof that Input Monitoring or any other macOS operation works.
 Only one live guard can change the Mac’s hardware at a time, even when multiple users are logged in.
-With Fast User Switching, the departing guard restores normal lid sleep and releases its display hold before another guard can start.
+With Fast User Switching, the departing guard restores normal lid sleep and releases its power assertions before another guard can start.
 A foreground run must be started again manually, whereas a managed service retries through launchd and can resume when its account is back on the console.
 A Dell wake owed by a departing account is left pending for that account; use the monitor’s controls if the panel stays dark after a switch.
 Leave the empty coordination file `/Users/Shared/.org.nixos.tamper-lock.lock` in place, even after uninstall.
@@ -72,11 +72,16 @@ On an identified desktop Mac, physical-input and hardware monitoring still run, 
 Missing lid information on a notebook or unrecognized model is treated as unknown, not as proof there is no lid.
 macOS can restore lid sleep independently, for example on an external display disconnect.
 
+On a closed, undocked MacBook on AC, the guard also requests a separate `PreventSystemSleep` assertion so the system can stay awake if macOS wakes on reconnect after a long outage.
+It stays registered through lock and grace expiry but is inactive on battery, so the Mac can still sleep after expiry.
+It does not wake a sleeping Mac, prevent macOS from dropping to a dark wake, or guarantee that a short unplug and reconnect leaves the session unlocked.
+The guard releases it on lid open, external display attachment, console handoff, or stop.
+
 ## Restart, upgrade, and removal
 
 Open the lid before a planned restart or stop, if applicable.
 
-A service restart on AC deliberately does not clear the closed-lid override, so the Mac stays available while launchd restarts the guard.
+A service restart on AC deliberately does not clear the closed-lid override, but the outgoing guard still releases its power assertions.
 To restart an installed service after changing Input Monitoring, use `launchctl kill SIGTERM "gui/$(id -u)/org.nixos.tamper-lock"` from the logged-in account.
 SIGTERM lets the outgoing guard attempt brightness restoration and stop its monitor helper before launchd restarts it via `KeepAlive`.
 Except during CLI uninstall, when the managed guard stops on a signal or exits after an error, it makes a brief, best-effort attempt to complete any pending Dell wake if its account is still on the console, requesting a lock first if one is still owed.
@@ -121,9 +126,13 @@ Use a test account, save your work, and keep a local way to see and unlock the d
 2. In a live run, wait beyond the idle threshold, then touch the trackpad or a key and confirm the native lock.
    Verify video playback is not interrupted by idle dimming.
 3. Undocked on AC, close the lid and check that the computer stays awake and dark; open it and verify the session requests a lock.
-4. With the lid closed and undocked, pull the charger: test reconnecting before expiry, opening during grace, and waiting for expiry to confirm lock then sleep.
+4. With the lid closed and undocked, use `pmset -g assertions` to look for `Closed lid AC recovery` separately from `Physical idle lock`.
+   For a short outage, reconnect before grace expires and record whether the Mac is reachable and whether macOS locked it.
+   In a separate trial, open the lid during grace and confirm the lock is requested before the panel returns and the AC assertion is gone.
+   For a long outage, wait for lock and sleep before reconnecting, then check whether the Mac becomes and stays reachable (for example, over SSH if already enabled) without unlocking the session.
 5. If using Dell support, verify its input and confirm standby and lock-before-wake.
    Test the monitor's own controls as a fallback.
-6. Stop or uninstall from the logged-in session and check whether brightness and normal lid sleep return.
+6. Check with `pmset -g assertions` that the AC assertion disappears when you open the lid, attach an external display, switch console users, or stop the guard.
+   After a permanent stop or uninstall, check whether brightness and normal lid sleep return.
 
 Hosted CI checks the installed commands, launchd behavior and selected macOS API bindings; it cannot validate this physical-device checklist or privacy approval on your hardware.
