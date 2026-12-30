@@ -59,7 +59,8 @@ class LidTests(LidFixture, unittest.TestCase):
 
         self.poll_at(1000, locked=True)
         self.assertEqual(
-            [entry.args[0] for entry in api.IOPMAssertionCreateWithName.call_args_list], [1]
+            [entry.args[0] for entry in api.IOPMAssertionCreateWithName.call_args_list],
+            [b"PreventUserIdleDisplaySleep"],
         )
         api.IOIteratorNext.side_effect = [101, 0]  # Only the embedded panel is attached.
         self.poll_at(1001, locked=True)
@@ -276,7 +277,10 @@ class LidTests(LidFixture, unittest.TestCase):
                     self.poll_at(2001, locked=True)
                     self.assertTrue(self.idle.lid.awake)
                     self.assertEqual(api.IOPMAssertionCreateWithName.call_count, 3)
-                    self.assertEqual(api.IOPMAssertionCreateWithName.call_args.args[0], 1)
+                    self.assertEqual(
+                        api.IOPMAssertionCreateWithName.call_args.args[0],
+                        b"PreventUserIdleDisplaySleep",
+                    )
                     api.IOPMAssertionRelease.assert_called_once_with(42)
 
     def test_closed_docked_power_loss_allows_sleep_but_display_loss_on_ac_does_not(self):

@@ -337,10 +337,9 @@ class PhysicalIdle:
                 if mode is StopMode.RESTART and not self.dry_run:
                     cleanup.callback(self._restore_wake, timeout=_RESTART_WAKE_TIMEOUT)
             finally:
-                try:
-                    self._restore_lid_and_hold(permanent=mode is not StopMode.RESTART)
-                finally:
-                    self._release_ac_hold(stopping=True)
+                # Release the AC hold after lid restoration and before any Dell wake.
+                cleanup.callback(self._release_ac_hold, stopping=True)
+                self._restore_lid_and_hold(permanent=mode is not StopMode.RESTART)
 
     def _restore_wake(self, *, timeout: float | None = None) -> None:
         if self.on_console():
@@ -490,19 +489,18 @@ class PhysicalIdle:
         opening = closed is False and self.closed_unattended
         if opening:
             self._lock_for_hardware(now, "lid opened")
-        can_arm = (
-            closed is True
-            and external == 0
+        held = self._ac_release is not None
+        if held and (closed is False or docked or lid.external_attached() is True):
+            self._release_ac_hold()
+        arm = (
+            not held
+            and closed is True
+            and external == 0  # The CoreGraphics fallback is only for lid and Dell handling.
             and on_ac
             and not self.dry_run
             and not self._ac_create_failed
+            and lid.external_attached() is False
         )
-        # Keep the CoreGraphics fallback for lid and Dell handling, not for the AC hold.
-        attached = None
-        if closed is not False and not docked and (can_arm or self._ac_release is not None):
-            attached = lid.external_attached()
-        if closed is False or docked or attached is True:
-            self._release_ac_hold()
         if on_ac:
             self.battery_since = None
         elif self.battery_since is None:
@@ -534,7 +532,7 @@ class PhysicalIdle:
             self.hold.release()
         # Repeat every poll: powerd shares this setting and clears it on wake.
         lid.set_awake(True)
-        if can_arm and attached is False and self._ac_release is None:
+        if arm:
             try:
                 # macOS makes this inert on battery; keep it registered even after grace expires.
                 self._ac_release = _create_assertion(

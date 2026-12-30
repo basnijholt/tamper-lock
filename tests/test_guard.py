@@ -193,7 +193,10 @@ class PhysicalIdleTests(IdleFixture, unittest.TestCase):
         with self.assertLogs(level="INFO") as log:
             self.poll_at(1012)
             self.poll_at(1013, self.open_on_ac)
-            self.assertEqual(api.IOPMAssertionCreateWithName.call_args.args[:3], (1, 255, 2))
+            self.assertEqual(
+                api.IOPMAssertionCreateWithName.call_args.args[:3],
+                (b"PreventUserIdleDisplaySleep", 255, b"Physical idle lock"),
+            )
             api.CFStringCreateWithCString.assert_any_call(
                 None, b"PreventUserIdleDisplaySleep", 0x08000100
             )

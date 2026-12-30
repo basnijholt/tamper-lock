@@ -14,7 +14,7 @@ from tamper_lock import ddc, hardware, monitor
 from tamper_lock import guard as tamper_lock
 
 HOSTED_MACOS = sys.platform == "darwin" and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
-AC_ASSERTION_TYPE = 3
+AC_ASSERTION_TYPE = b"PreventSystemSleep"
 AC_ASSERTION = 43
 
 
@@ -37,37 +37,21 @@ def online_displays(*ids):
 
 
 def mock_display_registry(api):
-    def matching_services(_port, _matching, iterator):
-        iterator._obj.value = 31
-        return api.IOServiceGetMatchingServices.return_value
-
     api.IOServiceGetMatchingServices.__name__ = "IOServiceGetMatchingServices"
     api.IOServiceGetMatchingServices.return_value = 0
-    api.IOServiceGetMatchingServices.side_effect = matching_services
     api.IOIteratorNext.return_value = 0
 
 
 def mock_hold_apis(api):
-    def fill(value):
-        def read(*args):
-            args[-1]._obj.value = value
-            return 0
-
-        return read
+    def read_brightness(_display, result):
+        result._obj.value = 0.625
+        return 0
 
     def create(assertion_type, _level, _name, result):
         result._obj.value = AC_ASSERTION if assertion_type == AC_ASSERTION_TYPE else 42
         return 0
 
-    strings = {
-        b"PreventUserIdleDisplaySleep": 1,
-        b"Physical idle lock": 2,
-        b"PreventSystemSleep": AC_ASSERTION_TYPE,
-        b"Closed lid AC recovery": 4,
-    }
-    api.CFStringCreateWithCString.side_effect = lambda _alloc, text, _encoding: strings.get(
-        text, text
-    )
+    api.CFStringCreateWithCString.side_effect = lambda _alloc, text, _encoding: text
     if api.CGGetOnlineDisplayList.side_effect is None:
         api.CGGetOnlineDisplayList.side_effect = online_displays(8)
         api.CGDisplayIsBuiltin.return_value = True
@@ -75,7 +59,7 @@ def mock_hold_apis(api):
     api.IOPMAssertionCreateWithName.__name__ = "IOPMAssertionCreateWithName"
     api.IOPMAssertionRelease.__name__ = "IOPMAssertionRelease"
     api.IOPMAssertionRelease.return_value = api.DisplayServicesSetBrightness.return_value = 0
-    api.DisplayServicesGetBrightness.side_effect = fill(0.625)
+    api.DisplayServicesGetBrightness.side_effect = read_brightness
 
 
 def mock_panel(test, api):
