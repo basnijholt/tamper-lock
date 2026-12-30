@@ -39,7 +39,9 @@ class LidTests(LidFixture, unittest.TestCase):
         self.assertNotIn(AC_ASSERTION_TYPE, types())
         api.IOServiceGetMatchingServices.return_value = 0
         self.poll_at(1006, locked=True)
-        self.assertEqual(types().count(AC_ASSERTION_TYPE), 1)
+        self.assertEqual(
+            create.call_args.args[:3], (AC_ASSERTION_TYPE, 255, b"Closed lid AC recovery")
+        )
 
         api.CGDisplayIsBuiltin.return_value = False
         self.poll_at(1007, locked=True)
@@ -210,13 +212,16 @@ class LidTests(LidFixture, unittest.TestCase):
             call.IOPMAssertionRelease(42),
         )
         battery = replace(self.undocked, ac_connected=False)
-        for ending, locked in (
-            ("reconnect", False),
-            ("expires", False),
-            ("expires", True),
-            ("open", False),
+        for ending, lock_timing in (
+            ("reconnect", None),
+            ("expires", None),
+            ("expires", "before disconnect"),
+            ("expires", "during grace"),
+            ("open", None),
         ):
-            with self.subTest(ending=ending, locked=locked):
+            with self.subTest(ending=ending, lock_timing=lock_timing):
+                locked = lock_timing is not None
+                locked_before_disconnect = lock_timing == "before disconnect"
                 api.reset_mock()
                 self.clock.return_value = 1000
                 self.idle = tamper_lock.PhysicalIdle(dry_run=False)
@@ -232,8 +237,10 @@ class LidTests(LidFixture, unittest.TestCase):
                 api.IOConnectCallScalarMethod.side_effect = set_awake
                 self.poll_at(1599)
                 self.poll_at(1600, self.undocked)
+                if locked_before_disconnect:
+                    self.poll_at(1600.5, locked=True)
                 api.IOPSGetTimeRemainingEstimate.return_value = 60.0
-                self.poll_at(1601, battery)
+                self.poll_at(1601, battery, locked=locked_before_disconnect)
                 self.poll_at(
                     1621, locked=locked
                 )  # Past the usual 10 s timeout for an unconfirmed hold.
