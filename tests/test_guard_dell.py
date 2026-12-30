@@ -27,6 +27,7 @@ class DellHoldTests(LidFixture, unittest.TestCase):
                 "closed.return_value": True,
                 "on_ac.return_value": True,
                 "external_count.return_value": 1,
+                "external_attached.return_value": False,  # No unlisted attachment if count is zero.
             },
         )
         return api

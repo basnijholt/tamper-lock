@@ -4,7 +4,7 @@ import unittest
 from dataclasses import replace
 from unittest.mock import call
 
-from guard_fixtures import AC_ASSERTION, AC_ASSERTION_TYPE, LidFixture
+from guard_fixtures import AC_ASSERTION, AC_ASSERTION_TYPE, LidFixture, online_displays
 
 from tamper_lock import guard as tamper_lock
 
@@ -33,16 +33,41 @@ class LidTests(LidFixture, unittest.TestCase):
         online = api.CGGetOnlineDisplayList.side_effect
         api.CGGetOnlineDisplayList.side_effect = lambda *_: -1
         self.poll_at(1004, locked=True)  # A failed display read is not proof of undocking.
-        self.assertNotIn(AC_ASSERTION_TYPE, types())
         api.CGGetOnlineDisplayList.side_effect = online
-        self.poll_at(1005, locked=True)
+        api.IOServiceGetMatchingServices.return_value = -1
+        self.poll_at(1005, locked=True)  # Neither is a failed IORegistry query.
+        self.assertNotIn(AC_ASSERTION_TYPE, types())
+        api.IOServiceGetMatchingServices.return_value = 0
+        self.poll_at(1006, locked=True)
         self.assertEqual(types().count(AC_ASSERTION_TYPE), 1)
 
         api.CGDisplayIsBuiltin.return_value = False
-        self.poll_at(1006, locked=True)
-        api.IOPMAssertionRelease.assert_any_call(AC_ASSERTION)
         self.poll_at(1007, locked=True)
+        api.IOPMAssertionRelease.assert_any_call(AC_ASSERTION)
+        self.poll_at(1008, locked=True)
         self.assertEqual(types().count(AC_ASSERTION_TYPE), 1)
+
+    def test_dark_attached_panel_excludes_the_ac_hold_even_when_not_online(self):
+        api = self.hold_apis().return_value
+        self.real_mock_lid(api)
+        api.CGGetOnlineDisplayList.side_effect = online_displays()
+        api.IOIteratorNext.side_effect = [101, 102, 0]
+        api.IORegistryEntryCreateCFProperty.side_effect = lambda service, key, *_: (
+            {101: b"Embedded", 102: b"External"}[service] if key == b"Location" else 21
+        )
+        api.CFEqual.side_effect = lambda left, right: left == right
+
+        self.poll_at(1000, locked=True)
+        self.assertEqual(
+            [entry.args[0] for entry in api.IOPMAssertionCreateWithName.call_args_list], [1]
+        )
+        api.IOIteratorNext.side_effect = [101, 0]  # Only the embedded panel is attached.
+        self.poll_at(1001, locked=True)
+        self.assertEqual(api.IOPMAssertionCreateWithName.call_args.args[0], AC_ASSERTION_TYPE)
+
+        api.IOIteratorNext.side_effect = [101, 102, 0]
+        self.poll_at(1002, locked=True)
+        api.IOPMAssertionRelease.assert_called_once_with(AC_ASSERTION)
 
     def test_system_assertion_refusal_does_not_interrupt_lid_or_display_control(self):
         api = self.hold_apis().return_value
@@ -60,19 +85,26 @@ class LidTests(LidFixture, unittest.TestCase):
         api.DisplayServicesSetBrightness.assert_called_once_with(8, 0.0)
         self.assertTrue(self.idle.lid.awake)
 
-    def test_failed_system_release_is_retried_on_stop_not_on_every_poll(self):
+    def test_failed_system_release_is_retried_in_later_polls_without_spam(self):
         api = self.hold_apis().return_value
         self.real_mock_lid(api)
         self.poll_at(1000)
         api.CFBooleanGetValue.return_value = False
-        api.IOPMAssertionRelease.side_effect = (-1, 0, 0)
+        api.IOPMAssertionRelease.side_effect = (-1, 0, -1, 0)
         with self.assertLogs(level="WARNING") as log:
             self.poll_at(1001)
             self.poll_at(1002, locked=True)
+            self.assertEqual(
+                api.IOPMAssertionRelease.call_args_list, [call(AC_ASSERTION), call(42)]
+            )
+            self.poll_at(1011, locked=True)
+            self.poll_at(1021, locked=True)
+            self.poll_at(1031, locked=True)
         self.assertEqual(len(log.output), 1)
-        self.assertEqual(api.IOPMAssertionRelease.call_args_list, [call(AC_ASSERTION), call(42)])
-        self.idle.stop(tamper_lock.StopMode.PERMANENT)
-        self.assertEqual(api.IOPMAssertionRelease.call_args_list[-1], call(AC_ASSERTION))
+        self.assertEqual(
+            api.IOPMAssertionRelease.call_args_list,
+            [call(AC_ASSERTION), call(42), call(AC_ASSERTION), call(AC_ASSERTION)],
+        )
 
     def test_zero_or_short_grace_locks_before_sleep(self):
         api = self.hold_apis().return_value

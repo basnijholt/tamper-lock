@@ -36,6 +36,17 @@ def online_displays(*ids):
     return read
 
 
+def mock_display_registry(api):
+    def matching_services(_port, _matching, iterator):
+        iterator._obj.value = 31
+        return api.IOServiceGetMatchingServices.return_value
+
+    api.IOServiceGetMatchingServices.__name__ = "IOServiceGetMatchingServices"
+    api.IOServiceGetMatchingServices.return_value = 0
+    api.IOServiceGetMatchingServices.side_effect = matching_services
+    api.IOIteratorNext.return_value = 0
+
+
 def mock_hold_apis(api):
     def fill(value):
         def read(*args):
@@ -54,7 +65,9 @@ def mock_hold_apis(api):
         b"PreventSystemSleep": AC_ASSERTION_TYPE,
         b"Closed lid AC recovery": 4,
     }
-    api.CFStringCreateWithCString.side_effect = lambda _alloc, text, _encoding: strings.get(text, 5)
+    api.CFStringCreateWithCString.side_effect = lambda _alloc, text, _encoding: strings.get(
+        text, text
+    )
     if api.CGGetOnlineDisplayList.side_effect is None:
         api.CGGetOnlineDisplayList.side_effect = online_displays(8)
         api.CGDisplayIsBuiltin.return_value = True
@@ -131,6 +144,7 @@ class IdleFixture:
 
 class LidFixture(IdleFixture):
     def real_mock_lid(self, api, *, closed=True):
+        mock_display_registry(api)
         api.IOPSGetTimeRemainingEstimate.return_value = -2.0
         api.CFBooleanGetValue.return_value = closed
         api.CFGetTypeID.return_value = api.CFBooleanGetTypeID.return_value = 21
@@ -145,6 +159,7 @@ class MonitorFixture:
             patch.object(hardware, "is_console_user", return_value=True)
         )
         self.api = self.enterContext(patch.object(ctypes, "CDLL")).return_value
+        mock_display_registry(self.api)
         self.mode = self.enterContext(patch.object(ctypes.c_void_p, "in_dll")).return_value
         self.enterContext(patch.object(ctypes.c_uint32, "in_dll", return_value=4))
         self.console = self.enterContext(

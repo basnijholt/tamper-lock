@@ -268,6 +268,7 @@ class WakeMarkerTests(unittest.TestCase):
             self.displays.return_value = frozenset({101})
             replacement = guard.PhysicalIdle(dry_run=False)
             self.lid.external_count.return_value = 0  # CoreGraphics need not list a dark panel.
+            self.lid.external_attached.return_value = True
             replacement.lid = self.lid
             replacement.poll_hardware(allow_hold=False)
         self.assertEqual(self.marker.read_bytes(), b"")

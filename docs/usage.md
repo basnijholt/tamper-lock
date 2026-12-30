@@ -75,7 +75,7 @@ macOS can restore lid sleep independently, for example on an external display di
 On a closed, undocked MacBook on AC, the guard also requests a separate `PreventSystemSleep` assertion so the system can stay awake if macOS wakes on reconnect after a long outage.
 It stays registered through lock and grace expiry but is inactive on battery, so the Mac can still sleep after expiry.
 It does not wake a sleeping Mac, prevent macOS from dropping to a dark wake, or guarantee that a short unplug and reconnect leaves the session unlocked.
-The guard releases it on lid open, external display attachment, console handoff, or stop.
+The guard releases it on lid open, external display attachment (including a dark panel still visible in IORegistry), console handoff, or stop.
 
 ## Restart, upgrade, and removal
 
@@ -133,6 +133,7 @@ Use a test account, save your work, and keep a local way to see and unlock the d
 5. If using Dell support, verify its input and confirm standby and lock-before-wake.
    Test the monitor's own controls as a fallback.
 6. Check with `pmset -g assertions` that the AC assertion disappears when you open the lid, attach an external display, switch console users, or stop the guard.
+   If testing a Dell that remains dark when reconnected, check that it excludes the AC assertion even before CoreGraphics lists the display.
    After a permanent stop or uninstall, check whether brightness and normal lid sleep return.
 
 Hosted CI checks the installed commands, launchd behavior and selected macOS API bindings; it cannot validate this physical-device checklist or privacy approval on your hardware.

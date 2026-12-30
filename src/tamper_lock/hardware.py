@@ -7,6 +7,7 @@ import plistlib
 import re
 import subprocess
 from collections.abc import Callable
+from contextlib import ExitStack, suppress
 from dataclasses import dataclass, field, replace
 from xml.parsers.expat import ExpatError
 
@@ -143,9 +144,16 @@ def _is_external_switch(entry: dict) -> bool:
     return type(route) is int and route > 0  # Route zero is the host controller.
 
 
+_DISPLAY_SERVICE = "DCPAVServiceProxy"
+_DISPLAY_LOCATION = "Location"
+_EXTERNAL_LOCATION = "External"
+
+
 def external_display_ids(*, timeout=5) -> frozenset[int] | None:
     return _read_attachments(
-        "DCPAVServiceProxy", lambda entry: entry.get("Location") == "External", timeout=timeout
+        _DISPLAY_SERVICE,
+        lambda entry: entry.get(_DISPLAY_LOCATION) == _EXTERNAL_LOCATION,
+        timeout=timeout,
     )
 
 
@@ -254,6 +262,7 @@ class LidControl:
 
     def __init__(self, iokit, cf, *, dry_run: bool) -> None:
         ptr, uint, status = ctypes.c_void_p, ctypes.c_uint32, ctypes.c_int
+        self._iokit, self._cf = iokit, cf
         self.dry_run = dry_run
         self.awake: bool | None = None  # What we last set, or None if unknown.
         get_service = bind(iokit, "IOServiceGetMatchingService", uint, uint, ptr)
@@ -302,6 +311,43 @@ class LidControl:
     def external_count(self) -> int | None:
         displays = online_displays(self.cg, builtin=False)
         return len(displays) if displays is not None else None
+
+    def external_attached(self) -> bool | None:
+        """Check IORegistry for panels that can be attached but absent from CoreGraphics."""
+        iokit, cf = self._iokit, self._cf
+        ptr, uint, status = ctypes.c_void_p, ctypes.c_uint32, ctypes.c_int
+        with suppress(*API_ERRORS), ExitStack() as cleanup:
+            match = bind(iokit, "IOServiceMatching", ptr, ctypes.c_char_p)
+            services = bind(
+                iokit, "IOServiceGetMatchingServices", status, uint, ptr, ctypes.POINTER(uint)
+            )
+            next_service = bind(iokit, "IOIteratorNext", uint, uint)
+            release_object = bind(iokit, "IOObjectRelease", status, uint)
+            read = bind(iokit, "IORegistryEntryCreateCFProperty", ptr, uint, ptr, ptr, uint)
+            equal = bind(cf, "CFEqual", ctypes.c_ubyte, ptr, ptr)
+            release = bind(cf, "CFRelease", None, ptr)
+            key = create_cf_string(cf, _DISPLAY_LOCATION.encode())
+            cleanup.callback(release, key)
+            external = create_cf_string(cf, _EXTERNAL_LOCATION.encode())
+            cleanup.callback(release, external)
+            matching = match(_DISPLAY_SERVICE.encode())
+            if not matching:
+                return None
+            iterator = uint()
+            checked_call(services, 0, matching, ctypes.byref(iterator))  # Consumes matching.
+            cleanup.callback(release_object, iterator.value)
+            attached: bool | None = False
+            while entry := next_service(iterator.value):
+                with ExitStack() as panel:
+                    panel.callback(release_object, entry)
+                    if not (location := read(entry, key, None, 0)):
+                        attached = None
+                        continue
+                    panel.callback(release, location)
+                    if equal(location, external):
+                        return True
+            return attached
+        return None
 
     def set_awake(self, awake: bool) -> None:
         if not self.has_lid:

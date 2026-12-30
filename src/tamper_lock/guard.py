@@ -17,6 +17,7 @@ from .ddc import launch_ddc as _launch_ddc
 __all__ = ["PhysicalIdle", "Settings", "StopMode", "restore_after_uninstall"]
 
 _RESTART_WAKE_TIMEOUT = 4  # Allow for the helper's 2s display lookup and first wake attempt.
+_AC_RELEASE_RETRY_SECONDS = 5
 
 
 class StopMode(Enum):
@@ -291,18 +292,23 @@ class PhysicalIdle:
         self.closed_unattended = False  # An unlocked session to secure on opening the lid.
         self.battery_since: float | None = None
         self._ac_release: Callable[[], None] | None = None
-        self._ac_hold_failed = False
+        self._ac_create_failed = False
+        self._ac_release_retry_at: float | None = None
 
     def _release_ac_hold(self, *, stopping: bool = False) -> None:
-        if self._ac_release is not None and (stopping or not self._ac_hold_failed):
-            try:
-                self._ac_release()
-            except hardware.API_ERRORS as exc:
-                # Keep the handle for one more attempt at stop; don't retry on every poll.
-                self._ac_hold_failed = True
+        if self._ac_release is None:
+            return
+        now, retry_at = time.monotonic(), self._ac_release_retry_at
+        if not stopping and retry_at is not None and now < retry_at:
+            return
+        try:
+            self._ac_release()
+        except hardware.API_ERRORS as exc:
+            if retry_at is None or stopping:
                 logging.warning("Could not release AC system sleep hold: %s", exc)
-            else:
-                self._ac_release = None
+            self._ac_release_retry_at = now + _AC_RELEASE_RETRY_SECONDS
+        else:
+            self._ac_release = self._ac_release_retry_at = None
 
     def _allow_lid_sleep(
         self, lid: hardware.LidControl, reason: str, *, closed: bool | None
@@ -484,7 +490,18 @@ class PhysicalIdle:
         opening = closed is False and self.closed_unattended
         if opening:
             self._lock_for_hardware(now, "lid opened")
-        if closed is False or docked:
+        can_arm = (
+            closed is True
+            and external == 0
+            and on_ac
+            and not self.dry_run
+            and not self._ac_create_failed
+        )
+        # Keep the CoreGraphics fallback for lid and Dell handling, not for the AC hold.
+        attached = None
+        if closed is not False and not docked and (can_arm or self._ac_release is not None):
+            attached = lid.external_attached()
+        if closed is False or docked or attached is True:
             self._release_ac_hold()
         if on_ac:
             self.battery_since = None
@@ -517,21 +534,14 @@ class PhysicalIdle:
             self.hold.release()
         # Repeat every poll: powerd shares this setting and clears it on wake.
         lid.set_awake(True)
-        if (
-            closed is True
-            and external == 0
-            and on_ac
-            and not self.dry_run
-            and self._ac_release is None
-            and not self._ac_hold_failed
-        ):
+        if can_arm and attached is False and self._ac_release is None:
             try:
                 # macOS makes this inert on battery; keep it registered even after grace expires.
                 self._ac_release = _create_assertion(
                     _kIOPMAssertionTypePreventSystemSleep, b"Closed lid AC recovery"
                 )
             except hardware.API_ERRORS as exc:
-                self._ac_hold_failed = True
+                self._ac_create_failed = True
                 logging.warning("AC system sleep hold unavailable: %s", exc)
         return opening
 
