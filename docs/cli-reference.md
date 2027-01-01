@@ -15,7 +15,7 @@ For live operation and recovery, see [Usage & recovery](usage.md).
 <!-- -->
 <!-- cli = Path(sys.executable).with_name("tamper-lock") -->
 <!-- env = os.environ | {"COLUMNS": "88", "NO_COLOR": "1", "PYTHON_COLORS": "0"} -->
-<!-- for command in ((), ("run",), ("install",), ("status",), ("uninstall",)): -->
+<!-- for command in ((), ("run",), ("install",), ("status",), ("uninstall",), ("suppress-charging-wake",)): -->
 <!--     help_text = subprocess.check_output([cli, *command, "--help"], text=True, encoding="utf-8", env=env, timeout=10) -->
 <!--     name = " ".join(("tamper-lock", *command)) -->
 <!--     print(f"## `{name}`\n\n```text\n{help_text.rstrip()}\n```\n") -->
@@ -25,16 +25,19 @@ For live operation and recovery, see [Usage & recovery](usage.md).
 ## `tamper-lock`
 
 ```text
-usage: tamper-lock [-h] {run,install,status,uninstall} ...
+usage: tamper-lock [-h] {run,install,status,uninstall,suppress-charging-wake} ...
 
 React to physical activity in a macOS session.
 
 positional arguments:
-  {run,install,status,uninstall}
+  {run,install,status,uninstall,suppress-charging-wake}
     run                 observe or guard the session in the foreground
     install             install and start a per-user Aqua LaunchAgent
     status              show configuration and launchd state
     uninstall           stop and remove only the CLI-managed LaunchAgent
+    suppress-charging-wake
+                        opt in to a charging wake workaround (account-wide; may mute
+                        charging sound)
 
 options:
   -h, --help            show this help message and exit
@@ -86,6 +89,18 @@ options:
 
 ```text
 usage: tamper-lock uninstall [-h]
+
+options:
+  -h, --help  show this help message and exit
+```
+
+## `tamper-lock suppress-charging-wake`
+
+```text
+usage: tamper-lock suppress-charging-wake [-h]
+
+Set an undocumented, account-wide PowerChime preference that may suppress charging
+wakes and the charging sound once PowerChime launches afresh.
 
 options:
   -h, --help  show this help message and exit

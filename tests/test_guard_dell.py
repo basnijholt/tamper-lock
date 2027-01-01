@@ -27,6 +27,7 @@ class DellHoldTests(LidFixture, unittest.TestCase):
                 "closed.return_value": True,
                 "on_ac.return_value": True,
                 "external_count.return_value": 1,
+                "external_attached.return_value": False,  # No unlisted attachment if count is zero.
             },
         )
         return api
@@ -116,9 +117,9 @@ class DellHoldTests(LidFixture, unittest.TestCase):
         with patch.object(ddc, "launch_ddc") as wake:
             self.idle.stop(tamper_lock.StopMode.RESTART)
         wake.assert_not_called()  # The polling helper already confirmed the wake.
-        self.assertEqual(api.method_calls[0], call.lock_screen())
+        order = [c for c in api.mock_calls if c in (call.lock_screen(), call.ddc("wake"))]
+        self.assertEqual(order, [call.lock_screen(), call.ddc("wake")])
         self.lock.assert_called_once()
-        api.ddc.assert_called_with("wake")
 
     def test_session_locks_before_either_panel_lights_up(self):
         api = self.open_dock()

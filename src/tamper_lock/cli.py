@@ -1,4 +1,4 @@
-"""Four commands for the guard and its per-user service."""
+"""Commands for the guard, its per-user service, and optional preferences."""
 
 import argparse
 import logging
@@ -7,7 +7,7 @@ import subprocess
 import sys
 from collections.abc import Sequence
 
-from . import guard, hardware, monitor, service
+from . import guard, hardware, monitor, powerchime, service
 
 __all__ = ["main"]
 
@@ -31,6 +31,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     install = commands.add_parser("install", help="install and start a per-user Aqua LaunchAgent")
     commands.add_parser("status", help="show configuration and launchd state")
     commands.add_parser("uninstall", help="stop and remove only the CLI-managed LaunchAgent")
+    commands.add_parser(
+        "suppress-charging-wake",
+        help="opt in to a charging wake workaround (account-wide; may mute charging sound)",
+        description=(
+            "Set an undocumented, account-wide PowerChime preference that may suppress "
+            "charging wakes and the charging sound once PowerChime launches afresh."
+        ),
+    )
     defaults = guard.Settings()
     for command in (run, install):
         command.add_argument(
@@ -55,6 +63,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         if sys.platform != "darwin" or os.geteuid() == 0:
             raise service.ServiceError("Run as the logged-in macOS user, without sudo")
+        if args.command == "suppress-charging-wake":
+            return powerchime.suppress_charging_wake()
         manager = service.Service()
         if args.command == "status":
             print(manager.status())

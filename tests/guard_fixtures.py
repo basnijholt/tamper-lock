@@ -14,6 +14,8 @@ from tamper_lock import ddc, hardware, monitor
 from tamper_lock import guard as tamper_lock
 
 HOSTED_MACOS = sys.platform == "darwin" and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
+AC_ASSERTION_TYPE = b"PreventSystemSleep"
+AC_ASSERTION = 43
 
 
 def isolate_marker(test):
@@ -34,22 +36,30 @@ def online_displays(*ids):
     return read
 
 
+def mock_display_registry(api):
+    api.IOServiceGetMatchingServices.__name__ = "IOServiceGetMatchingServices"
+    api.IOServiceGetMatchingServices.return_value = 0
+    api.IOIteratorNext.return_value = 0
+
+
 def mock_hold_apis(api):
-    def fill(value):
-        def read(*args):
-            args[-1]._obj.value = value
-            return 0
+    def read_brightness(_display, result):
+        result._obj.value = 0.625
+        return 0
 
-        return read
+    def create(assertion_type, _level, _name, result):
+        result._obj.value = AC_ASSERTION if assertion_type == AC_ASSERTION_TYPE else 42
+        return 0
 
-    api.CFStringCreateWithCString.side_effect = itertools.cycle((1, 2))
+    api.CFStringCreateWithCString.side_effect = lambda _alloc, text, _encoding: text
     if api.CGGetOnlineDisplayList.side_effect is None:
         api.CGGetOnlineDisplayList.side_effect = online_displays(8)
         api.CGDisplayIsBuiltin.return_value = True
-    api.IOPMAssertionCreateWithName.side_effect = fill(42)
+    api.IOPMAssertionCreateWithName.side_effect = create
     api.IOPMAssertionCreateWithName.__name__ = "IOPMAssertionCreateWithName"
+    api.IOPMAssertionRelease.__name__ = "IOPMAssertionRelease"
     api.IOPMAssertionRelease.return_value = api.DisplayServicesSetBrightness.return_value = 0
-    api.DisplayServicesGetBrightness.side_effect = fill(0.625)
+    api.DisplayServicesGetBrightness.side_effect = read_brightness
 
 
 def mock_panel(test, api):
@@ -118,6 +128,7 @@ class IdleFixture:
 
 class LidFixture(IdleFixture):
     def real_mock_lid(self, api, *, closed=True):
+        mock_display_registry(api)
         api.IOPSGetTimeRemainingEstimate.return_value = -2.0
         api.CFBooleanGetValue.return_value = closed
         api.CFGetTypeID.return_value = api.CFBooleanGetTypeID.return_value = 21
@@ -132,6 +143,7 @@ class MonitorFixture:
             patch.object(hardware, "is_console_user", return_value=True)
         )
         self.api = self.enterContext(patch.object(ctypes, "CDLL")).return_value
+        mock_display_registry(self.api)
         self.mode = self.enterContext(patch.object(ctypes.c_void_p, "in_dll")).return_value
         self.enterContext(patch.object(ctypes.c_uint32, "in_dll", return_value=4))
         self.console = self.enterContext(

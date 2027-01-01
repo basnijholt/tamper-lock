@@ -8,7 +8,15 @@ from contextlib import nullcontext
 from dataclasses import replace
 from unittest.mock import Mock, call, patch
 
-from guard_fixtures import IdleFixture, MonitorFixture, manual_sample, mock_hold_apis, then_repeat
+from guard_fixtures import (
+    AC_ASSERTION,
+    AC_ASSERTION_TYPE,
+    IdleFixture,
+    MonitorFixture,
+    manual_sample,
+    mock_hold_apis,
+    then_repeat,
+)
 
 from tamper_lock import ddc, hardware, monitor
 from tamper_lock import guard as tamper_lock
@@ -42,6 +50,7 @@ class MonitorLifecycleTests(MonitorFixture, unittest.TestCase):
             [
                 call.DisplayServicesSetBrightness(8, 0.0),
                 call.lock_screen(),
+                call.IOPMAssertionRelease(AC_ASSERTION),
                 call.DisplayServicesSetBrightness(8, 0.625),
                 call.IOPMAssertionRelease(42),
             ],
@@ -115,6 +124,7 @@ class MonitorLifecycleTests(MonitorFixture, unittest.TestCase):
                     *([] if on_ac else [call.lock_screen()]),
                     call.DisplayServicesSetBrightness(8, 0.625),
                     call.IOPMAssertionRelease(42),
+                    call.IOPMAssertionRelease(AC_ASSERTION),
                 ],
             )
 
@@ -138,7 +148,10 @@ class MonitorLifecycleTests(MonitorFixture, unittest.TestCase):
 
                 def complete_wake(*, timeout):
                     self.assertEqual(self.lid_commands(), [(12, 1), (12, 0)])
-                    self.api.IOPMAssertionRelease.assert_called_once_with(42)
+                    self.assertEqual(
+                        self.api.IOPMAssertionRelease.call_args_list,
+                        [call(42), call(AC_ASSERTION)],
+                    )
                     self.assertEqual(ddc._DDC_LOCK.read_bytes(), b"\0\0")
                     ddc._DDC_LOCK.write_bytes(b"")
 
@@ -163,6 +176,9 @@ class MonitorLifecycleTests(MonitorFixture, unittest.TestCase):
                     requested.assert_not_called()
                     wake.assert_called_once_with(timeout=None)
                 self.assertEqual(self.lid_commands(), [(12, 1), (12, 0)])
+                self.assertEqual(
+                    self.api.IOPMAssertionRelease.call_args_list, [call(42), call(AC_ASSERTION)]
+                )
                 names = ("lock_screen", "DisplayServicesSetBrightness", "IOConnectCallScalarMethod")
                 self.assertEqual(
                     [c[0] for c in self.api.mock_calls if c[0] in names],
@@ -214,6 +230,9 @@ class MonitorLifecycleTests(MonitorFixture, unittest.TestCase):
         self.assertEqual(self.lid_commands(), [(12, 1), (12, 0)])
         self.lock.assert_not_called()
         self.api.DisplayServicesSetBrightness.assert_called_with(8, 0.625)
+        self.assertCountEqual(
+            self.api.IOPMAssertionRelease.call_args_list, [call(42), call(AC_ASSERTION)]
+        )
 
     def test_uninstall_stop_locks_unknown_laptop_but_not_confirmed_desktop(self):
         self.api.IORegistryEntryCreateCFProperty.return_value = None
@@ -485,9 +504,12 @@ class MonitorLifecycleTests(MonitorFixture, unittest.TestCase):
         )
         self.assertEqual(
             [c[0] for c in self.api.method_calls if c[0] in (brightness, lid, lock, release)],
-            [brightness, lid, lid, lock, brightness, release, lid],
+            [brightness, lid, lid, lock, brightness, release, lid, release],
         )
         self.assertEqual(self.lid_commands(), [(12, 1), (12, 1), (12, 0)])
+        self.assertEqual(
+            self.api.IOPMAssertionRelease.call_args_list, [call(42), call(AC_ASSERTION)]
+        )
 
     def test_failed_lid_clear_is_retried_once_in_cleanup(self):
         self.api.IOPSGetTimeRemainingEstimate.side_effect = then_repeat(-2.0, 60.0)
@@ -499,13 +521,16 @@ class MonitorLifecycleTests(MonitorFixture, unittest.TestCase):
     def test_failed_closed_hold_does_not_clear_lid_override(self):
         self.api.CFBooleanGetValue.return_value = True
         mock_hold_apis(self.api)
-        self.api.IOPMAssertionCreateWithName.side_effect = None
-        self.api.IOPMAssertionCreateWithName.return_value = -1
+        create = self.api.IOPMAssertionCreateWithName.side_effect
+        self.api.IOPMAssertionCreateWithName.side_effect = lambda kind, *args: (
+            create(kind, *args) if kind == AC_ASSERTION_TYPE else -1
+        )
         self.api.CFRunLoopRunInMode.side_effect = (3, 3, KeyboardInterrupt)
         with self.assertLogs(level="WARNING") as log, self.assertRaises(KeyboardInterrupt):
             self.run_monitor()
         self.assertEqual(len(log.output), 1)
         self.assertEqual(self.lid_commands(), [(12, 1)] * 3)
+        self.api.IOPMAssertionRelease.assert_called_once_with(AC_ASSERTION)
 
     def test_dry_run_only_logs_closed_hold_and_open_lock(self):
         self.api.CFBooleanGetValue.side_effect = then_repeat(True, False)

@@ -12,11 +12,24 @@ import time
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 from tamper_lock import cli, ddc, service
 
 _CLI_AGENT = {"TAMPER_LOCK_OWNER": "tamper-lock-cli-v1"}
+_POWERCHIME_DOMAIN = "com.apple.PowerChime"
+_POWERCHIME_KEY = "ChimeOnNoHardware"
+
+
+def _defaults_call(*args):
+    return call(["/usr/bin/defaults", *args], check=True, capture_output=True, timeout=5)
+
+
+_USER_EXPORT = _defaults_call("export", _POWERCHIME_DOMAIN, "-")
+_HOST_EXPORT = _defaults_call("-currentHost", "export", _POWERCHIME_DOMAIN, "-")
+_WRITE = _defaults_call("write", _POWERCHIME_DOMAIN, _POWERCHIME_KEY, "-bool", "true")
+_EXPORTS = [_USER_EXPORT, _HOST_EXPORT]
+_SET_AND_VERIFY = [*_EXPORTS, _WRITE, _USER_EXPORT]
 
 
 class CLITests(unittest.TestCase):
@@ -74,6 +87,97 @@ class CLITests(unittest.TestCase):
         with redirect_stdout(out), redirect_stderr(out):
             code = cli.main(args)
         return code, out.getvalue()
+
+    def assert_suppression(self, expected_calls, *responses, error=None):
+        results = [
+            value
+            if isinstance(value, Exception)
+            else subprocess.CompletedProcess(
+                [], 0, plistlib.dumps(value) if isinstance(value, (dict, list)) else value
+            )
+            for value in responses
+        ]
+        with (
+            patch.object(subprocess, "run", side_effect=results) as defaults,
+            patch.object(service, "Service", side_effect=AssertionError),
+            patch.object(service, "live_guard", side_effect=AssertionError),
+            redirect_stdout(io.StringIO()) as out,
+            redirect_stderr(io.StringIO()) as err,
+        ):
+            code = cli.main(("suppress-charging-wake",))
+        self.console.assert_not_called()
+        self.assertEqual(defaults.call_args_list, expected_calls)
+        self.assertEqual(code, 1 if error is not None else 0)
+        if error is None:
+            self.assertEqual(err.getvalue(), "")
+        else:
+            self.assertEqual(out.getvalue(), "")
+            self.assertIn(error, err.getvalue())
+        return out.getvalue()
+
+    def test_suppress_charging_wake_writes_and_verifies_as_non_console_user(self):
+        self.console.return_value = False
+        true = {_POWERCHIME_KEY: True}
+        self.assertIn(
+            "next launch", self.assert_suppression(_SET_AND_VERIFY, {"Other": False}, {}, b"", true)
+        )
+        self.assertEqual(self.assert_suppression(_EXPORTS, true, {}), "")
+
+    def test_suppress_charging_wake_leaves_existing_settings_alone(self):
+        for user, host in (
+            ({_POWERCHIME_KEY: False}, {}),
+            ({_POWERCHIME_KEY: 1}, {}),
+            ({_POWERCHIME_KEY: "true"}, {}),
+            ({"ChimeOnAllHardware": False}, {}),
+            ({_POWERCHIME_KEY: True}, {"ChimeOnAllHardware": True}),
+            ({}, {_POWERCHIME_KEY: True}),
+        ):
+            with self.subTest(user=user, host=host):
+                self.assert_suppression(_EXPORTS, user, host, error="left unchanged")
+
+    def test_suppress_charging_wake_refuses_unreadable_scopes(self):
+        self.assert_suppression([_USER_EXPORT], b"", error="could not read")
+        for invalid in (
+            b"",
+            b"<?xml version='1.0'?><plist>",
+            b"<?xml version='1.0'?><plist><key>invalid</key></plist>",
+            b"<?xml version='1.0'?><plist><date>invalid</date></plist>",
+            [],
+            subprocess.CalledProcessError(1, "/usr/bin/defaults"),
+            subprocess.TimeoutExpired("/usr/bin/defaults", 5),
+        ):
+            with self.subTest(invalid=invalid):
+                self.assert_suppression(_EXPORTS, {}, invalid, error="could not read")
+
+    def test_suppress_charging_wake_does_not_retry_or_undo_a_failed_write(self):
+        for responses in (
+            (subprocess.CalledProcessError(1, "/usr/bin/defaults"),),
+            (b"", {_POWERCHIME_KEY: 1}),
+            (b"", subprocess.TimeoutExpired("/usr/bin/defaults", 5)),
+        ):
+            with self.subTest(responses=responses):
+                self.assert_suppression(
+                    _SET_AND_VERIFY[: 2 + len(responses)],
+                    {},
+                    {},
+                    *responses,
+                    error="check the user preference manually",
+                )
+
+    def test_suppress_charging_wake_requires_non_root_macos(self):
+        for platform, uid in (("linux", 501), ("darwin", 0)):
+            with (
+                self.subTest(platform=platform, uid=uid),
+                patch.object(sys, "platform", platform),
+                patch.object(os, "geteuid", return_value=uid),
+            ):
+                self.assert_suppression([], error="without sudo")
+
+    def test_service_commands_do_not_touch_powerchime(self):
+        with patch.object(subprocess, "run", side_effect=AssertionError):
+            for command in ("status", "run", "install", "uninstall"):
+                with self.subTest(command=command):
+                    self.assertEqual(self.invoke(command)[0], 0)
 
     def test_run_shares_flags_with_installed_agent_and_keeps_python_spelling(self):
         flags = ("--idle-seconds", "21", "--battery-grace-seconds", "0", "--dell-standby")

@@ -8,6 +8,7 @@ from collections.abc import Callable
 from contextlib import ExitStack, suppress
 from dataclasses import dataclass
 from enum import Enum, auto
+from functools import partial
 from threading import Thread
 
 from . import ddc, hardware
@@ -16,6 +17,7 @@ from .ddc import launch_ddc as _launch_ddc
 __all__ = ["PhysicalIdle", "Settings", "StopMode", "restore_after_uninstall"]
 
 _RESTART_WAKE_TIMEOUT = 4  # Allow for the helper's 2s display lookup and first wake attempt.
+_AC_RELEASE_RETRY_SECONDS = 5
 
 
 class StopMode(Enum):
@@ -76,7 +78,29 @@ class _HardwareSample(Thread):
 
 
 _kIOPMAssertionTypePreventUserIdleDisplaySleep = b"PreventUserIdleDisplaySleep"
+_kIOPMAssertionTypePreventSystemSleep = b"PreventSystemSleep"
 _kIOPMAssertionLevelOn = 255
+
+
+def _create_assertion(assertion_type: bytes, name: bytes) -> Callable[[], None]:
+    ptr, uint, status = ctypes.c_void_p, ctypes.c_uint32, ctypes.c_int
+    iokit, cf = ctypes.CDLL(hardware.IOKIT), ctypes.CDLL(hardware.CORE_FOUNDATION)
+    release_string = hardware.bind(cf, "CFRelease", None, ptr)
+    create = hardware.bind(
+        iokit, "IOPMAssertionCreateWithName", status, ptr, uint, ptr, ctypes.POINTER(uint)
+    )
+    release = hardware.bind(iokit, "IOPMAssertionRelease", status, uint)
+    with ExitStack() as strings:
+        refs = []
+        for text in (assertion_type, name):
+            refs.append(hardware.create_cf_string(cf, text))
+            strings.callback(release_string, refs[-1])
+        type_ref, name_ref = refs
+        assertion = uint()
+        hardware.checked_call(
+            create, type_ref, _kIOPMAssertionLevelOn, name_ref, ctypes.byref(assertion)
+        )
+    return partial(hardware.checked_call, release, assertion.value)
 
 
 def _video_wake_lock() -> bool | None:
@@ -114,11 +138,8 @@ class _DisplayHold:
         self.dimmed: float | None = None
 
     def acquire(self) -> None:
-        ptr, uint, status = ctypes.c_void_p, ctypes.c_uint32, ctypes.c_int
-        iokit, cf, self.cg = (
-            ctypes.CDLL(path)
-            for path in (hardware.IOKIT, hardware.CORE_FOUNDATION, hardware.CORE_GRAPHICS)
-        )
+        uint, status = ctypes.c_uint32, ctypes.c_int
+        self.cg = ctypes.CDLL(hardware.CORE_GRAPHICS)
         display = ctypes.CDLL(
             "/System/Library/PrivateFrameworks/DisplayServices.framework/DisplayServices"
         )
@@ -128,25 +149,12 @@ class _DisplayHold:
         self.set_brightness = hardware.bind(
             display, "DisplayServicesSetBrightness", status, uint, ctypes.c_float
         )
-        release_string = hardware.bind(cf, "CFRelease", None, ptr)
-        create = hardware.bind(
-            iokit, "IOPMAssertionCreateWithName", status, ptr, uint, ptr, ctypes.POINTER(uint)
+        self.cleanup.callback(
+            _create_assertion(_kIOPMAssertionTypePreventUserIdleDisplaySleep, b"Physical idle lock")
         )
-        release = hardware.bind(iokit, "IOPMAssertionRelease", status, uint)
-        with ExitStack() as strings:
-            refs = []
-            for text in (_kIOPMAssertionTypePreventUserIdleDisplaySleep, b"Physical idle lock"):
-                refs.append(hardware.create_cf_string(cf, text))
-                strings.callback(release_string, refs[-1])
-            assertion_type, name = refs
-            assertion = uint()
-            hardware.checked_call(
-                create, assertion_type, _kIOPMAssertionLevelOn, name, ctypes.byref(assertion)
-            )
-            self.cleanup.callback(hardware.checked_call, release, assertion.value)
 
     def dim(self, *, restore: bool = False, closed: bool = False) -> None:
-        display_id = next(iter(hardware.online_displays(self.cg, builtin=True)), None)
+        display_id = next(iter(hardware.online_displays(self.cg, builtin=True) or ()), None)
         if display_id is None:
             return
         if restore:
@@ -283,6 +291,24 @@ class PhysicalIdle:
         self.lid: hardware.LidControl | None = None
         self.closed_unattended = False  # An unlocked session to secure on opening the lid.
         self.battery_since: float | None = None
+        self._ac_release: Callable[[], None] | None = None
+        self._ac_create_failed = False
+        self._ac_release_retry_at: float | None = None
+
+    def _release_ac_hold(self, *, stopping: bool = False) -> None:
+        if self._ac_release is None:
+            return
+        now, retry_at = time.monotonic(), self._ac_release_retry_at
+        if not stopping and retry_at is not None and now < retry_at:
+            return
+        try:
+            self._ac_release()
+        except hardware.API_ERRORS as exc:
+            if retry_at is None or stopping:
+                logging.warning("Could not release AC system sleep hold: %s", exc)
+            self._ac_release_retry_at = now + _AC_RELEASE_RETRY_SECONDS
+        else:
+            self._ac_release = self._ac_release_retry_at = None
 
     def _allow_lid_sleep(
         self, lid: hardware.LidControl, reason: str, *, closed: bool | None
@@ -311,6 +337,8 @@ class PhysicalIdle:
                 if mode is StopMode.RESTART and not self.dry_run:
                     cleanup.callback(self._restore_wake, timeout=_RESTART_WAKE_TIMEOUT)
             finally:
+                # Release the AC hold after lid restoration and before any Dell wake.
+                cleanup.callback(self._release_ac_hold, stopping=True)
                 self._restore_lid_and_hold(permanent=mode is not StopMode.RESTART)
 
     def _restore_wake(self, *, timeout: float | None = None) -> None:
@@ -376,15 +404,17 @@ class PhysicalIdle:
     def poll_hardware(self, *, allow_hold: bool) -> None:
         unlocked = self._check_console()  # Keep noticing native lock/unlock without HID input.
         if not self.on_console():
+            self._release_ac_hold()
             return
         now = time.monotonic()
         external = closed = None
         elapsed = now - self.last_input
         if self.lid:
-            external = self.lid.external_count()
+            count = self.lid.external_count()
+            external = count or 0  # Preserve the existing lid and Dell fallback for a failed read.
             if self.lid.has_lid:
                 closed = self.lid.closed()
-                if self._poll_lid(self.lid, now, closed=closed, docked=bool(external)):
+                if self._poll_lid(self.lid, now, closed=closed, external=count):
                     self.hold.poll_ddc(external)
                     return
         sweep_due, full_idle = _idle_thresholds(
@@ -451,14 +481,26 @@ class PhysicalIdle:
         return curr, stopped, displays_changed
 
     def _poll_lid(
-        self, lid: hardware.LidControl, now: float, *, closed: bool | None, docked: bool
+        self, lid: hardware.LidControl, now: float, *, closed: bool | None, external: int | None
     ) -> bool:
         """Follow the lid and power, returning True if this poll locked the session."""
         unlocked = not self.was_locked  # Keeps the last known state if the console is unreadable.
-        on_ac = lid.on_ac()
+        on_ac, docked = lid.on_ac(), bool(external)
         opening = closed is False and self.closed_unattended
         if opening:
             self._lock_for_hardware(now, "lid opened")
+        held = self._ac_release is not None
+        if held and (closed is False or docked or lid.external_attached() is True):
+            self._release_ac_hold()
+        arm = (
+            not held
+            and closed is True
+            and external == 0  # The CoreGraphics fallback is only for lid and Dell handling.
+            and on_ac
+            and not self.dry_run
+            and not self._ac_create_failed
+            and lid.external_attached() is False
+        )
         if on_ac:
             self.battery_since = None
         elif self.battery_since is None:
@@ -490,6 +532,15 @@ class PhysicalIdle:
             self.hold.release()
         # Repeat every poll: powerd shares this setting and clears it on wake.
         lid.set_awake(True)
+        if arm:
+            try:
+                # macOS makes this inert on battery; keep it registered even after grace expires.
+                self._ac_release = _create_assertion(
+                    _kIOPMAssertionTypePreventSystemSleep, b"Closed lid AC recovery"
+                )
+            except hardware.API_ERRORS as exc:
+                self._ac_create_failed = True
+                logging.warning("AC system sleep hold unavailable: %s", exc)
         return opening
 
     def _take_usable_sample(self, now: float) -> hardware.HardwareState | None:
